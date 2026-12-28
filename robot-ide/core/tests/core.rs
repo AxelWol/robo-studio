@@ -500,6 +500,7 @@ fn demos_name_the_gripper_range_they_need() {
     let error = |name: &str, r: RobotCfg| DEMOS.iter().find(|d| d.name == name).unwrap().open(&r, 0).unwrap_err();
     assert_eq!(error("Gripper and wait", with(30.0, 73.0, 0.0)), "it needs the gripper from 15° to 65°, but Setup allows 30° to 73°");
     assert_eq!(error("First moves", with(10.0, 73.0, 30.0)), "it needs the gripper at 45°, but Setup allows 10° to 43°");
+    assert_eq!(error("First moves", with(50.0, 73.0, 30.0)), "it needs the gripper at 45°, but the gripper limits and offset in Setup leave no usable angle");
 }
 
 /// The steps under "Draw a house" in MANUAL.md: clearance 5 mm, PAPER 10 mm lower.
