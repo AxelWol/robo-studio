@@ -8,7 +8,7 @@ Build programs from blocks, try them on a 3D model, then run them on a real Tink
 
 **[Read the manual](MANUAL.md)** to learn the app, every command and how to write your own programs, with 16 examples.
 
-**Early version.** The simulation, program core, arm protocol and firmware are covered by tests that need no hardware. On the real arm, power-on, joint directions, control with the Xbox controller and the speed limits of each joint have been tested. Whole programs have no recorded test on it yet.
+**Early version.** The simulation, program core, arm protocol and firmware are covered by tests that need no hardware. On the real arm, power-on, joint directions, control with the Xbox controller and the speed limits of each joint have been tested. All 3 demos and 16 example programs have been run on it too.
 
 ## Safety
 
