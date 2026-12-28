@@ -11,7 +11,7 @@ function Send-Packet([int]$Power,[double[]]$Deg){
   for($try=0;$try -lt 3;$try++){
     try { $sp.DiscardInBuffer(); $sp.Write($b,0,15); $r=[byte[]]::new(15); $o=0; while($o -lt 15){$o+=$sp.Read($r,$o,15-$o)}
       $x=0; foreach($v in $r){$x=$x -bxor $v}; if($r[0] -ne 0x5A -or $x -ne 0){throw 'bad reply'}
-      return [pscustomobject]@{Power=[int]$r[1]; Deg=[double[]](0..5|ForEach-Object{[math]::Round((($r[2+2*$_]+256*$r[3+2*$_])-1088)*180/3712,1)})}
+      return [pscustomobject]@{Power=[int]($r[1] -band 15); Deg=[double[]](0..5|ForEach-Object{[math]::Round((($r[2+2*$_]+256*$r[3+2*$_])-1088)*180/3712,1)})}
     } catch { $sp.Write([byte[]]::new(15),0,15); Start-Sleep -Milliseconds 60 }
   }
   throw 'No valid reply from arm'
