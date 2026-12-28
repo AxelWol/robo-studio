@@ -124,7 +124,7 @@ impl App {
 
     fn open_demo(&mut self, d: &Demo) {
         // The time since the start, down to fractions of a microsecond, is random enough here.
-        match (d.make)(&self.p.robot, self.last_time.to_bits()) {
+        match d.open(&self.p.robot, self.last_time.to_bits()) {
             Ok(p) => { self.replace(p); self.left = Left::Program; self.say(false, format!("Opened the demo \"{}\". Undo brings your project back", d.name)); }
             Err(e) => self.say(true, format!("Could not open the demo: {e}")),
         }
