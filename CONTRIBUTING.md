@@ -39,7 +39,7 @@ GitHub runs all of these tests and builds the Windows app and the web version fo
 ## Publishing
 
 - **Web version:** every merge into `main` publishes it at https://axelwol.github.io/robo-studio/.
-- **Windows app:** set the new version in `robot-ide/app/Cargo.toml`, build once so that `Cargo.lock` follows, and merge it into `main`. Then create a tag with the same number there, for example `v0.1.0`. GitHub builds the app and publishes it as a release.
+- **Windows app:** set the new version in `robot-ide/app/Cargo.toml`, build once so that `Cargo.lock` follows, and merge it into `main`. Then create a release on GitHub with a new tag of the same number on `main`, for example `v0.1.0`, or push that tag. GitHub builds the app and adds it to the release after a few minutes.
 
 ## Safety rules for code
 
