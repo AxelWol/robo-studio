@@ -17,6 +17,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: The tagged commit must be in main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::Tag $GITHUB_REF_NAME is not in main. Merge the commit into main first"
+            exit 1
+          fi
       - name: The tag must match robot-ide/app/Cargo.toml
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' robot-ide/app/Cargo.toml | head -n 1)
@@ -57,5 +64,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Braccio Studio $GITHUB_REF_NAME" \
+          kind=()
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then kind=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" "${kind[@]}" --verify-tag --title "Braccio Studio $GITHUB_REF_NAME" \
             --notes-file notes.md --generate-notes BraccioStudio-*.zip SHA256SUMS.txt
