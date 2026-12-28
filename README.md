@@ -27,6 +27,7 @@ Build programs from blocks, try them on a 3D model, then run them on a real Tink
 - **Examples:** 3 demos and 16 short example programs, ready to run and explained in the [manual](MANUAL.md).
 - **Simulation:** 3D view, reach and limit checks, collisions with the table and parts, gripping, cycle time.
 - **Teaching:** jog joints or the tool tip with the mouse or an Xbox controller, then save points.
+- **Calibration:** a guided search for the straight position and the limits of each servo, with export and import.
 - **Live control:** soft start, guided power off, slow test mode, automatic mode, pause and stop.
 - **Monitoring:** charts for joint angles, tool speed and lag, plus signals, variables and a log.
 
@@ -75,7 +76,8 @@ For the browser version, also add the target `wasm32-unknown-unknown`, run `carg
 3. Hold the arm upright and plug in its power supply.
 4. Press **Power on…**, choose **Home (upright)**, confirm that the arm matches the 3D view, then press **Power on**. The app goes live after about three seconds.
 5. Move one joint at a time and compare its direction with the 3D view. If one is wrong, tick **Reversed** for it in **Setup**.
-6. When you are done, press **Power off…**. The arm stops. Hold it, confirm, and it loses power after 3 seconds. Then lower it onto the table.
+6. Optional: [calibrate the servos](MANUAL.md#calibrate-the-servos).
+7. When you are done, press **Power off…**. The arm stops. Hold it, confirm, and it loses power after 3 seconds. Then lower it onto the table.
 
 ## Speed
 
