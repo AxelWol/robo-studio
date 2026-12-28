@@ -461,3 +461,25 @@ fn manual_matches_the_examples() {
     }
     assert!(missing.is_empty(), "MANUAL.md differs from the app:\n{missing}@@end@@");
 }
+
+#[test]
+fn examples_open_with_a_narrower_gripper_range() {
+    let mut r = RobotCfg::default();
+    r.lo[5] = 30.0;
+    let p = (DEMOS.iter().find(|d| d.name == "First moves").unwrap().make)(&r, 0).unwrap();
+    assert!(dry_run(&Controller::new(&p), "Main").problem.is_none());
+}
+
+/// The steps under "Draw a house" in MANUAL.md: clearance 5 mm, PAPER 10 mm lower.
+#[test]
+fn house_can_be_drawn_on_a_10_mm_board() {
+    let mut p = (DEMOS.iter().find(|d| d.name == "Draw a house").unwrap().make)(&RobotCfg::default(), 0).unwrap();
+    let q = p.points[1].q;
+    let mut pose = p.robot.fk(&q, 0.0);
+    pose.z -= 10.0;
+    p.points[1].q = p.robot.ik(&pose, 0.0, &q).unwrap();
+    assert!((p.robot.fk(&p.points[1].q, 60.0).z - 10.0).abs() < 1.0);
+    assert!(dry_run(&Controller::new(&p), "Main").problem.is_some());
+    p.robot.table_clearance = 5.0;
+    assert!(dry_run(&Controller::new(&p), "Main").problem.is_none());
+}
