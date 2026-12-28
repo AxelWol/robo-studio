@@ -118,6 +118,27 @@ pub fn open_file() {
         if let Some(p) = rfd::FileDialog::new().add_filter("Project", &["json"]).pick_file() { *lock(&FILE) = Some(std::fs::read_to_string(p).unwrap_or_default()); }
     });
 }
+/// Gives the window its icons from the program file, in the exact sizes for the screen it is on.
+pub fn window_icon(w: &impl raw_window_handle::HasWindowHandle) {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyIcon, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON};
+    static DPI: Mutex<u32> = Mutex::new(0);
+    let Ok(raw_window_handle::RawWindowHandle::Win32(h)) = w.window_handle().map(|h| h.as_raw()) else { return };
+    let hwnd = h.hwnd.get() as *mut std::ffi::c_void;
+    // SAFETY: the window is alive during the call and belongs to this thread; resource 1 is the icon from build.rs.
+    unsafe {
+        let dpi = GetDpiForWindow(hwnd);
+        if dpi == 0 || std::mem::replace(&mut *lock(&DPI), dpi) == dpi { return; }
+        for (kind, metric) in [(ICON_BIG, SM_CXICON), (ICON_SMALL, SM_CXSMICON)] {
+            let n = GetSystemMetricsForDpi(metric, dpi);
+            let icon = LoadImageW(GetModuleHandleW(std::ptr::null()), 1 as *const u16, IMAGE_ICON, n, n, LR_DEFAULTCOLOR);
+            if icon.is_null() { continue; }
+            let old = SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+            if old != 0 { DestroyIcon(old as *mut std::ffi::c_void); }
+        }
+    }
+}
 pub fn take_file() -> Option<String> { lock(&FILE).take() }
 fn autosave() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("BraccioStudio").join("autosave.json")) }
 pub fn store(text: &str) { if let Some(p) = autosave() { let _ = std::fs::create_dir_all(p.parent().expect("has a folder")).and_then(|_| std::fs::write(p, text)); } }
