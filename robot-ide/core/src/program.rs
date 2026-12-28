@@ -145,8 +145,8 @@ impl Project {
         let r = &mut p.robot;
         if r.links.iter().any(|l| !(10.0..=500.0).contains(l)) { return Err("implausible robot dimensions".into()); }
         for i in 0..6 {
-            r.vmax[i] = r.vmax[i].clamp(1.0, crate::kin::FIRMWARE_VMAX);
-            r.acc[i] = r.acc[i].clamp(5.0, 300.0);
+            r.vmax[i] = r.vmax[i].clamp(1.0, crate::kin::TOP_VMAX[i]);
+            r.acc[i] = r.acc[i].clamp(5.0, crate::kin::TOP_ACC[i]);
             r.lo[i] = r.lo[i].clamp(d.lo[i], d.hi[i]);
             r.hi[i] = r.hi[i].clamp(r.lo[i], d.hi[i]);
         }
