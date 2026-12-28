@@ -2,7 +2,8 @@
 # Angles in degrees; 90 on every joint is straight up. Gripper 10 (open) to 73 (closed).
 $script:Names='Base','Shoulder','Elbow','WristPitch','WristRoll','Gripper'
 $script:Lo=0,15,0,0,0,10; $script:Hi=180,165,180,180,180,73
-function Connect-Arm([string]$Port='COM11'){ $script:sp=[System.IO.Ports.SerialPort]::new($Port,9600); $sp.DtrEnable=$false; $sp.RtsEnable=$false; $sp.ReadTimeout=300; $sp.Open(); $sp.DiscardInBuffer() }
+function Connect-Arm([string]$Port='COM11'){ $script:sp=[System.IO.Ports.SerialPort]::new($Port,9600); $sp.DtrEnable=$false; $sp.RtsEnable=$false; $sp.ReadTimeout=300; $sp.Open()
+  foreach($b in 38400,9600){ $sp.BaudRate=$b; $sp.DiscardInBuffer(); try{ [void](Stop-Arm); return }catch{} }; $sp.Dispose(); throw "No valid reply from arm" } # older firmware uses 9600
 function Disconnect-Arm { if($script:sp){$sp.Dispose()} }
 function Send-Packet([int]$Power,[double[]]$Deg){
   $b=[byte[]]::new(15); $b[0]=0xA5; $b[1]=$Power
