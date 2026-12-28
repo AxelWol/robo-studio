@@ -1,177 +1,109 @@
 //! Windows version of the host functions: USB link to the arm, Xbox controller, files.
-//! The link runs in its own thread, so it can freeze the arm even if the window stops responding.
-use robot_core::kin::{SERVO_HI, SERVO_LO};
+use robot_core::link::{Msg, Status, Wire, worker};
 use serialport::SerialPort;
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-enum Msg { Open(String), Close, Set(u8, [f64; 6]), Stop }
-
-struct Shared {
-    tx: Sender<Msg>, connected: bool, busy: bool, replies: u32, failures: u32, last: Instant, latency: f64, power: u8, deg: [f64; 6],
-    error: String, file: Option<String>,
-}
-
-static SHARED: LazyLock<Mutex<Shared>> = LazyLock::new(|| {
+static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(Default::default);
+static FILE: Mutex<Option<String>> = Mutex::new(None);
+static LINK: LazyLock<Mutex<Sender<Msg>>> = LazyLock::new(|| {
     let (tx, rx) = channel();
-    std::thread::spawn(move || worker(rx));
-    Mutex::new(Shared {
-        tx, connected: false, busy: false, replies: 0, failures: 0, last: Instant::now(), latency: 0.0, power: 0, deg: [0.0; 6], error: String::new(), file: None,
-    })
+    std::thread::spawn(move || worker(rx, &STATUS, |name| Ok(Box::new(Port(open(name)?)))));
+    Mutex::new(tx)
 });
 
-fn shared() -> MutexGuard<'static, Shared> { SHARED.lock().unwrap_or_else(|e| e.into_inner()) }
+fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
+fn post(m: Msg) { let _ = lock(&LINK).send(m); }
 
-const IDLE: [f64; 6] = [90.0, 90.0, 90.0, 90.0, 90.0, 45.0];
-/// Freeze and hold; also returns the state.
-const FREEZE: u8 = 3;
-
-fn packet(power: u8, deg: &[f64; 6]) -> [u8; 15] {
-    let mut b = [0u8; 15];
-    b[0] = 0xA5;
-    b[1] = power;
-    for i in 0..6 {
-        let t = (1088.0 + deg[i] * 3712.0 / 180.0).round() as u16;
-        b[2 + 2 * i..4 + 2 * i].copy_from_slice(&t.to_le_bytes());
-    }
-    b[14] = b[..14].iter().fold(0, |a, x| a ^ x);
-    b
-}
-
-fn exchange(p: &mut dyn SerialPort, power: u8, deg: &[f64; 6]) -> Result<(u8, [f64; 6]), String> {
-    let mut why = String::new();
-    for _ in 0..3 {
-        let mut r = [0u8; 15];
-        let _ = p.clear(serialport::ClearBuffer::Input);
-        match p.write_all(&packet(power, deg)).and_then(|_| p.read_exact(&mut r)) {
-            Ok(()) if r[0] == 0x5A && r.iter().fold(0, |a, x| a ^ x) == 0 => {
-                let d = std::array::from_fn(|i| (u16::from_le_bytes([r[2 + 2 * i], r[3 + 2 * i]]) as f64 - 1088.0) * 180.0 / 3712.0);
-                return Ok((r[1], d));
-            }
-            Ok(()) => why = "garbled reply".into(),
-            Err(e) => why = e.to_string(),
-        }
-        // Zeros flush a half-received packet out of the firmware.
-        let _ = p.write_all(&[0; 15]);
-        std::thread::sleep(Duration::from_millis(60));
-    }
-    Err(format!("No valid reply from the arm ({why})"))
+struct Port(Box<dyn SerialPort>);
+impl Wire for Port {
+    fn send(&mut self, b: &[u8]) -> Result<(), String> { self.0.write_all(b).map_err(|e| e.to_string()) }
+    fn receive(&mut self, b: &mut [u8]) -> Result<(), String> { self.0.read_exact(b).map_err(|e| e.to_string()) }
+    fn clear(&mut self) { let _ = self.0.clear(serialport::ClearBuffer::Input); }
 }
 
 fn open(name: &str) -> Result<Box<dyn SerialPort>, String> {
     // Windows may give the Arduino another port number, so look for the board itself if the named port is gone.
     let ports = serialport::available_ports().unwrap_or_default();
     let found = if ports.iter().any(|p| p.port_name.eq_ignore_ascii_case(name)) { name.to_string() } else {
-        ports.iter().find(|p| matches!(&p.port_type, serialport::SerialPortType::UsbPort(u) if u.vid == 0x2341 && u.pid == 0x0042))
+        // The original Mega 2560 (R1/R2, R3) and Arduino's newer vendor id.
+        ports.iter().find(|p| matches!(&p.port_type, serialport::SerialPortType::UsbPort(u) if matches!((u.vid, u.pid), (0x2341 | 0x2A03, 0x0010 | 0x0042))))
             .map(|p| p.port_name.clone()).ok_or("The arm's Arduino is not on USB. Plug in its USB cable, then press Connect.")?
     };
     let name = found.as_str();
     // DTR stays off: raising it would reset the Mega and drop the arm.
     let mut p = serialport::new(name, 9600).timeout(Duration::from_millis(300)).dtr_on_open(false).open().map_err(|e| match e.kind() {
-        serialport::ErrorKind::NoDevice => format!("{name} is in use by another program. Close it, then press Connect."),
-        serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => format!("{name} is in use by another program. Close it, then press Connect."),
+        serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => format!("{name} is in use by another program. Close it, then press Connect."),
         _ => format!("Cannot open {name}: {e}"),
     })?;
     let _ = p.write_request_to_send(false);
     Ok(p)
 }
 
-fn worker(rx: Receiver<Msg>) {
-    let mut port: Option<Box<dyn SerialPort>> = None;
-    let (mut moving, mut last_set, mut power) = (false, Instant::now(), 0u8);
-    loop {
-        let msg = match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(m) => Some(m),
-            Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
-        };
-        // Watchdog: if the app goes quiet, the arm freezes where it is.
-        if moving && last_set.elapsed() > Duration::from_millis(700) {
-            moving = false;
-            if let Some(p) = &mut port { let _ = exchange(p.as_mut(), FREEZE, &IDLE); }
-        }
-        let Some(msg) = msg else { continue };
-        let t = Instant::now();
-        let set = matches!(msg, Msg::Set(..));
-        let result = match msg {
-            Msg::Open(name) => {
-                port = None;
-                moving = false;
-                open(&name).and_then(|mut p| { let r = exchange(p.as_mut(), FREEZE, &IDLE)?; port = Some(p); Ok(Some(r)) })
-            }
-            Msg::Close => { if let Some(mut p) = port.take() { let _ = exchange(p.as_mut(), FREEZE, &IDLE); } moving = false; Ok(None) }
-            Msg::Stop => { moving = false; port.as_mut().ok_or("The arm is not connected".to_string()).and_then(|p| exchange(p.as_mut(), FREEZE, &IDLE)).map(Some) }
-            Msg::Set(pw, deg) => {
-                if pw == 2 && power == 0 { Err("Servo power is off".to_string()) }
-                else if pw > 2 || (0..6).any(|i| !(deg[i] >= SERVO_LO[i] - 0.5 && deg[i] <= SERVO_HI[i] + 0.5)) { Err("A joint is outside its limits".to_string()) }
-                else {
-                    port.as_mut().ok_or("The arm is not connected".to_string()).and_then(|p| exchange(p.as_mut(), pw, &deg)).map(|r| { moving = pw == 2; last_set = Instant::now(); Some(r) })
-                }
-            }
-        };
-        let mut s = shared();
-        if set { s.busy = false; }
-        s.connected = port.is_some();
-        match result {
-            Ok(r) => {
-                s.failures = 0;
-                s.last = Instant::now();
-                s.latency = t.elapsed().as_secs_f64() * 1000.0;
-                power = 0;
-                if let Some((p, d)) = r { s.replies += 1; s.power = p; s.deg = d; power = p; }
-            }
-            Err(e) => { s.failures += 1; s.error = e; }
-        }
-    }
-}
-
-fn post(m: Msg) { let _ = shared().tx.send(m); }
-
-pub fn connect(port: &str) { shared().error.clear(); post(Msg::Open(port.to_uppercase())); }
-pub fn disconnect() { shared().connected = false; post(Msg::Close); }
+pub fn connect(port: &str) { lock(&STATUS).error.clear(); post(Msg::Open(port.to_uppercase())); }
+pub fn disconnect() { lock(&STATUS).error.clear(); post(Msg::Close); }
 pub fn send(power: u32, deg: &[f64]) {
     let Ok(d) = <[f64; 6]>::try_from(deg) else { return };
-    let mut s = shared();
-    if s.busy { return; }
-    s.busy = true;
-    let _ = s.tx.send(Msg::Set(power as u8, d));
+    if std::mem::replace(&mut lock(&STATUS).busy, true) { return; }
+    post(Msg::Set(power as u8, d));
 }
 pub fn stop() { post(Msg::Stop); }
 pub fn state() { post(Msg::Stop); }
+/// Connected, busy, replies, failures, ms since the last reply, latency in ms, power, 6 angles, fast firmware.
 pub fn link() -> Vec<f64> {
-    let s = shared();
-    let mut v = vec![s.connected as u8 as f64, s.busy as u8 as f64, s.replies as f64, s.failures as f64, s.last.elapsed().as_secs_f64() * 1000.0, s.latency, s.power as f64];
-    v.extend(s.deg);
+    let s = lock(&STATUS);
+    let mut v = vec![s.connected as u8 as f64, s.busy as u8 as f64, s.replies as f64, s.failures as f64, s.last.elapsed().as_secs_f64() * 1000.0, s.latency_ms, s.arm.power as f64];
+    v.extend(s.arm.deg);
+    v.push(s.arm.fast as u8 as f64);
     v
 }
-pub fn link_error() -> String { shared().error.clone() }
+pub fn link_error() -> String { lock(&STATUS).error.clone() }
 
-/// Same layout as the browser's standard gamepad: connected, 17 buttons, 4 axes (down is positive).
+/// The slot in use, and when to look for a controller again: asking about empty slots is slow.
+static PAD: Mutex<(Option<u32>, Option<Instant>)> = Mutex::new((None, None));
+
+/// Same layout as the browser's standard gamepad.
 pub fn pad() -> Vec<f64> {
     use windows_sys::Win32::UI::Input::XboxController::{XINPUT_STATE, XInputGetState};
-    let mut out = vec![0.0; 22];
-    for i in 0..4 {
+    let read = |i: u32| {
         // SAFETY: XInputGetState fills the zeroed plain-data struct it is given.
-        let (r, s) = unsafe { let mut s: XINPUT_STATE = std::mem::zeroed(); (XInputGetState(i, &mut s), s) };
-        if r != 0 { continue; }
-        let g = s.Gamepad;
-        out[0] = 1.0;
-        const BITS: [(usize, u16); 14] = [
-            (0, 0x1000), (1, 0x2000), (2, 0x4000), (3, 0x8000), (4, 0x0100), (5, 0x0200), (8, 0x0020), (9, 0x0010),
-            (10, 0x0040), (11, 0x0080), (12, 0x0001), (13, 0x0002), (14, 0x0004), (15, 0x0008),
-        ];
-        for (b, m) in BITS { out[1 + b] = (g.wButtons & m != 0) as u8 as f64; }
-        out[7] = g.bLeftTrigger as f64 / 255.0;
-        out[8] = g.bRightTrigger as f64 / 255.0;
-        for (k, v) in [g.sThumbLX as f64, -(g.sThumbLY as f64), g.sThumbRX as f64, -(g.sThumbRY as f64)].into_iter().enumerate() { out[18 + k] = (v / 32767.0).clamp(-1.0, 1.0); }
-        break;
+        let (r, g) = unsafe { let mut s: XINPUT_STATE = std::mem::zeroed(); (XInputGetState(i, &mut s), s.Gamepad) };
+        (r == 0).then(|| robot_core::pad::from_xinput(g.wButtons, [g.bLeftTrigger, g.bRightTrigger], [g.sThumbLX, g.sThumbLY, g.sThumbRX, g.sThumbRY]).to_vec())
+    };
+    let mut p = lock(&PAD);
+    if let Some(v) = p.0.and_then(read) { return v; }
+    p.0 = None;
+    if p.1.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+        p.1 = Some(Instant::now());
+        for i in 0..4 { if let Some(v) = read(i) { p.0 = Some(i); return v; } }
     }
-    out
+    vec![0.0; 22]
 }
-pub fn pad_hint() -> String { "Switch the controller on and press a button".into() }
 
+/// Whether Windows lists an Xbox controller, usable or not.
+fn pad_listed() -> bool {
+    use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{CM_GETIDLIST_FILTER_PRESENT, CM_Get_Device_ID_ListW, CM_Get_Device_ID_List_SizeW};
+    let mut n = 0u32;
+    // SAFETY: the list call gets a buffer of exactly the size it is told.
+    let buf = unsafe {
+        if CM_Get_Device_ID_List_SizeW(&mut n, std::ptr::null(), CM_GETIDLIST_FILTER_PRESENT) != 0 { return false; }
+        let mut b = vec![0u16; n as usize];
+        if CM_Get_Device_ID_ListW(std::ptr::null(), b.as_mut_ptr(), n, CM_GETIDLIST_FILTER_PRESENT) != 0 { return false; }
+        b
+    };
+    String::from_utf16_lossy(&buf).to_uppercase().split('\0')
+        .any(|id| id.contains("045E") && (id.contains("IG_") || ["02FD", "02E0", "0B13", "0B20", "0B22", "0B12", "02EA", "02D1", "02DD"].iter().any(|p| id.contains(&format!("PID&{p}")) || id.contains(&format!("PID_{p}")))))
+}
+
+pub fn pad_hint() -> String {
+    static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut l = lock(&LAST);
+    let listed = match *l { Some((t, v)) if t.elapsed() < Duration::from_secs(3) => v, _ => { let v = pad_listed(); *l = Some((Instant::now(), v)); v } };
+    if listed { "Windows knows the controller, but it sends no input. Switch it on. If its light is already steady, restart Windows." }
+    else { "No controller found. Pair it in the Windows Bluetooth settings or plug it in." }.into()
+}
 pub fn download(name: &str, text: &str) {
     let (name, text) = (name.to_string(), text.to_string());
     std::thread::spawn(move || {
@@ -183,10 +115,10 @@ pub fn download(name: &str, text: &str) {
 pub fn open_file() {
     std::thread::spawn(|| {
         // An unreadable file is passed on too, so that the app reports it.
-        if let Some(p) = rfd::FileDialog::new().add_filter("Project", &["json"]).pick_file() { shared().file = Some(std::fs::read_to_string(p).unwrap_or_default()); }
+        if let Some(p) = rfd::FileDialog::new().add_filter("Project", &["json"]).pick_file() { *lock(&FILE) = Some(std::fs::read_to_string(p).unwrap_or_default()); }
     });
 }
-pub fn take_file() -> Option<String> { shared().file.take() }
+pub fn take_file() -> Option<String> { lock(&FILE).take() }
 fn autosave() -> Option<PathBuf> { Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("BraccioStudio").join("autosave.json")) }
 pub fn store(text: &str) { if let Some(p) = autosave() { let _ = std::fs::create_dir_all(p.parent().expect("has a folder")).and_then(|_| std::fs::write(p, text)); } }
 pub fn restore() -> Option<String> { std::fs::read_to_string(autosave()?).ok() }
