@@ -194,6 +194,8 @@ impl App {
         if new == self.calibration { return; }
         let old = self.frame();
         self.calibration = new;
+        // The servos would now go somewhere else than when the pose was confirmed.
+        if let Some(p) = &mut self.power_on { p.matched = false; }
         if keep {
             self.c.abort();
             self.c.q = self.frame().from_servo(&old.to_servo(&self.c.q));
