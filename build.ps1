@@ -6,7 +6,8 @@ $pins=@(@('B',5),@('B',4),@('H',6),@('H',3),@('E',3),@('E',5)); $p=''
 for($i=0;$i -lt 6;$i++){ $port,$bit=$pins[$i]; $a=0x200+2*$i
   if($port -eq 'H'){ $on=" lds r16,0x102`n ori r16,$(1 -shl $bit)`n sts 0x102,r16"; $off=" lds r16,0x102`n andi r16,$(255 -bxor (1 -shl $bit))`n sts 0x102,r16" }
   else { $io= $port -eq 'B' ? 5 : 14; $on=" sbi $io,$bit"; $off=" cbi $io,$bit" }
-  $p+=" lds r24,$a`n lds r25,$($a+1)`n lds r18,0x94`n lds r19,0x95`n$on`nw${i}:`n lds r16,0x94`n lds r17,0x95`n sub r16,r18`n sbc r17,r19`n cp r16,r24`n cpc r17,r25`n brlo w$i`n$off`n rcall rxpoll`n" }
+  # Bytes are received during a pulse too, except in its last 256 us, so that its end stays exact.
+  $p+=" lds r6,$a`n lds r7,$($a+1)`n lds r4,0x94`n lds r5,0x95`n$on`nq${i}:`n lds r16,0x94`n lds r17,0x95`n sub r16,r4`n sbc r17,r5`n mov r18,r6`n mov r19,r7`n sub r18,r16`n sbc r19,r17`n cpi r19,2`n brlo w$i`n rcall rxpoll`n rjmp q$i`nw${i}:`n lds r16,0x94`n lds r17,0x95`n sub r16,r4`n sbc r17,r5`n cp r16,r6`n cpc r17,r7`n brlo w$i`n$off`n rcall rxpoll`n" }
 $lines=$src.Replace('%PULSES%',$p) -split "`r?`n" | ForEach-Object { ($_ -replace ';.*','').Trim() } | Where-Object { $_ }
 $RR=@{add=0x0C00;adc=0x1C00;sub=0x1800;sbc=0x0800;cp=0x1400;cpc=0x0400;eor=0x2400;mov=0x2C00}
 $IM=@{ldi=0xE000;cpi=0x3000;ori=0x6000;andi=0x7000}

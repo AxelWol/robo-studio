@@ -436,7 +436,9 @@ impl Controller {
             for i in 0..6 { self.q[i] += (q[i] - self.q[i]) / k; }
         } else {
             for i in 0..6 {
-                let v = want[i].clamp(-cfg.vmax[i], cfg.vmax[i]);
+                // Brake ahead of the joint limit instead of stopping dead at it.
+                let room = |d: f64| (1.6 * cfg.acc[i] * d.max(0.0)).sqrt().min(cfg.vmax[i]).min(d.max(0.0) / dt);
+                let v = want[i].clamp(-room(self.q[i] - cfg.lo[i]), room(cfg.hi[i] - self.q[i]));
                 self.jog[i] += (v - self.jog[i]).clamp(-cfg.acc[i] * dt, cfg.acc[i] * dt);
                 if self.jog[i] == 0.0 { continue; }
                 let mut q = self.q;
@@ -472,8 +474,9 @@ pub fn dry_run(c: &Controller, program: &str) -> DryRun {
     c.speed_override = 1.0;
     c.start(program, false);
     let mut out = DryRun { seconds: 0.0, problem: None, assumed: false, path: vec![] };
-    for i in 0..60_000 {
-        c.tick(0.02, None);
+    let dt = c.project.robot.step();
+    for i in 0..(1200.0 / dt) as usize {
+        c.tick(dt, None);
         if i % 3 == 0 { let p = c.pose(); out.path.push([p.x, p.y, p.z]); }
         if let Some(Waiting::Cond(_)) = c.waiting { c.waiting = None; out.assumed = true; }
         match c.state {

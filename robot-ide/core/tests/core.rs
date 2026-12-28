@@ -140,11 +140,11 @@ fn demo_at(factor: f64) -> f64 {
     let d = dry_run(&c, "Main");
     assert!(d.problem.is_none(), "{:?}", d.problem);
     c.start("Main", false);
-    let mut last = c.q;
-    for _ in 0..20_000 {
-        c.tick(0.02, None);
+    let (mut last, dt) = (c.q, p.robot.step());
+    for _ in 0..40_000 {
+        c.tick(dt, None);
         // Blended moves overlap, so allow a small margin over one move's limit.
-        for i in 0..6 { assert!((c.q[i] - last[i]).abs() / 0.02 < BASE_VMAX * factor * 1.08, "joint {i} too fast"); }
+        for i in 0..6 { assert!((c.q[i] - last[i]).abs() / dt < BASE_VMAX * factor * 1.08, "joint {i} too fast"); }
         last = c.q;
         if c.state != State::Running { break; }
     }
@@ -159,8 +159,33 @@ fn demo_at(factor: f64) -> f64 {
 
 #[test]
 fn demo_moves_both_cubes_to_the_tray_at_every_speed() {
-    let t: Vec<_> = [1.0, 2.0, 3.0].into_iter().map(demo_at).collect();
-    assert!(t[1] < t[0] && t[2] < t[1], "{t:?}");
+    let t: Vec<_> = [1.0, 2.0, 3.0, 5.0, MAX_FACTOR].into_iter().map(demo_at).collect();
+    assert!(t.is_sorted_by(|a, b| a > b), "{t:?}");
+}
+
+#[test]
+fn fast_jog_brakes_before_the_joint_limit() {
+    let mut p = Project::empty();
+    p.robot.set_speed_factor(MAX_FACTOR);
+    let mut c = Controller::new(&p);
+    let (mut last, mut v, mut top) = (c.q[4], 0.0, 0.0f64);
+    for _ in 0..200 {
+        c.tick(0.01, Some(Jog::Joint([0.0, 0.0, 0.0, 0.0, 500.0, 0.0])));
+        let now = (c.q[4] - last) / 0.01;
+        assert!(v - now < 25.0, "stopped dead from {v:.0} deg/s");
+        (last, v, top) = (c.q[4], now, top.max(now));
+    }
+    assert!(top > 140.0 && c.q[4] > 179.0, "{top} {}", c.q[4]);
+}
+
+#[test]
+fn speed_factor_respects_each_joints_tested_limit() {
+    let mut r = RobotCfg::default();
+    r.set_speed_factor(3.0);
+    assert_eq!(r.vmax, [54.0; 6]);
+    r.set_speed_factor(MAX_FACTOR);
+    assert_eq!((r.vmax, r.acc, r.speed_factor()), (TOP_VMAX, TOP_ACC, MAX_FACTOR));
+    assert!(TOP_VMAX.iter().all(|v| *v <= FIRMWARE_VMAX));
 }
 
 #[test]

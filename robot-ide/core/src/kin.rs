@@ -6,12 +6,16 @@ pub const NAMES: [&str; 6] = ["Base", "Shoulder", "Elbow", "Wrist pitch", "Wrist
 /// Pulse limits enforced by the firmware, in servo degrees.
 pub const SERVO_LO: Joints = [0.0, 15.0, 0.0, 0.0, 0.0, 10.0];
 pub const SERVO_HI: Joints = [180.0, 165.0, 180.0, 180.0, 180.0, 73.0];
-/// The firmware moves at most 24 ticks per 20 ms, about 58 deg/s.
-pub const FIRMWARE_VMAX: f64 = 57.0;
+/// The firmware moves at most 64 ticks per 20 ms, about 155 deg/s.
+pub const FIRMWARE_VMAX: f64 = 150.0;
+/// Highest speed and acceleration per joint that ran cleanly on the real arm. Beyond this, shoulder and elbow
+/// make the arm swing and the table shake. The base was only tested with the arm upright, so it gets the shoulder's limit.
+pub const TOP_VMAX: Joints = [90.0, 90.0, 108.0, 144.0, 144.0, 144.0];
+pub const TOP_ACC: Joints = [150.0, 150.0, 200.0, 480.0, 480.0, 480.0];
 /// Joint speed and acceleration at speed factor 1. The first firmware allows no more than this.
 pub const BASE_VMAX: f64 = 18.0;
 pub const BASE_ACC: f64 = 60.0;
-pub const MAX_FACTOR: f64 = 3.0;
+pub const MAX_FACTOR: f64 = 8.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RobotCfg {
@@ -42,13 +46,15 @@ impl Default for RobotCfg {
 }
 
 impl RobotCfg {
-    /// How many times the base speed the slowest joint may do.
-    pub fn speed_factor(&self) -> f64 { self.vmax.iter().fold(f64::MAX, |a, v| a.min(*v)) / BASE_VMAX }
+    /// How many times the base speed the fastest joint may do.
+    pub fn speed_factor(&self) -> f64 { self.vmax.iter().fold(0.0, |a: f64, v| a.max(*v)) / BASE_VMAX }
     pub fn set_speed_factor(&mut self, f: f64) {
         let f = f.clamp(0.1, MAX_FACTOR);
-        self.vmax = [BASE_VMAX * f; 6];
-        self.acc = [BASE_ACC * f; 6];
+        self.vmax = TOP_VMAX.map(|top| top.min(BASE_VMAX * f));
+        self.acc = TOP_ACC.map(|top| top.min(BASE_ACC * f));
     }
+    /// Longest simulation step that still checks collisions about once per degree of the fastest joint.
+    pub fn step(&self) -> f64 { 0.02 * (54.0 / self.vmax.iter().fold(0.0, |a: f64, v| a.max(*v))).min(1.0) }
 }
 
 /// Tool position and orientation. `pitch`: 0 up, 90 level and outward, 180 straight down.
