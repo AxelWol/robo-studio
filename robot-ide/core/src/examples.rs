@@ -37,7 +37,7 @@ fn project(robot: &RobotCfg, name: &str, spots: &[Spot], programs: Vec<(&str, Ve
     p.name = format!("{name} example");
     p.robot = robot.clone();
     for (n, [x, y, z], pitch) in spots {
-        let q = robot.ik(&Pose { x: *x, y: *y, z: *z, pitch: *pitch, roll: 0.0 }, 0.0, &[90.0, 60.0, 150.0, 150.0, 90.0, 20.0])
+        let q = robot.ik(&Pose { x: *x, y: *y, z: *z, pitch: *pitch, roll: 0.0 }, 0.0, &[90.0, 60.0, 150.0, 150.0, 90.0, HOME[5]])
             .map_err(|_| format!("{n} is not reachable with the current robot settings"))?;
         // Points never move the gripper in a program; this is only where "Go" leaves it.
         p.points.push(Point { name: n.to_string(), q: std::array::from_fn(|i| if i == 5 { HOME[5] } else { q[i] }) });

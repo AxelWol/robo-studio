@@ -521,7 +521,11 @@ END
 
 ![The house, drawn in one line](docs/images/house.png)
 
-To really draw, the pen has to touch the paper. The app keeps the tip away from the table by the **Fingertip clearance to table** in **Setup**. Lower that value in small steps and use a soft pen.
+To really draw, the pen has to touch the paper:
+
+1. Put the paper on a flat board about 10 mm high. The arm cannot draw this house lower than that. Do not add the board as an obstacle, or the app stops the pen before it touches.
+2. In **Setup**, set **Fingertip clearance to table** to 5 mm. This only allows lower positions, it does not lower the drawing.
+3. In the **Points** tab, open **Edit** for `PAPER` and lower Z in small steps, from 67 to about 57 mm. Use a soft pen, and press **Check** after each change.
 
 ### Message and Comment
 
