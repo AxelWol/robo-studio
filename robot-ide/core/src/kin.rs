@@ -1,0 +1,142 @@
+//! Kinematics of the 5-axis arm plus gripper. Units: mm and degrees. 90 on joints 0-4 is straight up.
+use serde::{Deserialize, Serialize};
+
+pub type Joints = [f64; 6];
+pub const NAMES: [&str; 6] = ["Base", "Shoulder", "Elbow", "Wrist pitch", "Wrist roll", "Gripper"];
+/// Pulse limits enforced by the firmware, in servo degrees.
+pub const SERVO_LO: Joints = [0.0, 15.0, 0.0, 0.0, 0.0, 10.0];
+pub const SERVO_HI: Joints = [180.0, 165.0, 180.0, 180.0, 180.0, 73.0];
+/// The firmware moves at most 8 ticks per 20 ms, about 19.4 deg/s.
+pub const FIRMWARE_VMAX: f64 = 19.0;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RobotCfg {
+    /// Base height, upper arm, forearm, wrist to fingertips.
+    pub links: [f64; 4],
+    pub lo: Joints,
+    pub hi: Joints,
+    pub vmax: Joints,
+    pub acc: Joints,
+    pub servo_offset: Joints,
+    pub servo_reversed: [bool; 6],
+    pub table_clearance: f64,
+}
+
+impl Default for RobotCfg {
+    fn default() -> Self {
+        Self {
+            links: [71.5, 125.0, 125.0, 192.0],
+            lo: SERVO_LO,
+            hi: SERVO_HI,
+            vmax: [18.0; 6],
+            acc: [60.0; 6],
+            servo_offset: [0.0; 6],
+            servo_reversed: [false; 6],
+            table_clearance: 15.0,
+        }
+    }
+}
+
+/// Tool position and orientation. `pitch`: 0 up, 90 level and outward, 180 straight down.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pose {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub pitch: f64,
+    pub roll: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IkError {
+    OutOfReach,
+    JointLimit,
+}
+
+pub fn wrap(a: f64) -> f64 {
+    let r = (a + 180.0).rem_euclid(360.0) - 180.0;
+    if r == -180.0 { 180.0 } else { r }
+}
+
+impl RobotCfg {
+    /// Points along the arm: shoulder, elbow, wrist, fingertips.
+    pub fn chain(&self, q: &Joints, tool: f64) -> [[f64; 3]; 4] {
+        let b = (q[0] - 90.0).to_radians();
+        let (mut r, mut z, mut a) = (0.0, self.links[0], 0.0);
+        let mut out = [[0.0, 0.0, z]; 4];
+        let len = [self.links[1], self.links[2], self.links[3] + tool];
+        for i in 0..3 {
+            a += (q[i + 1] - 90.0).to_radians();
+            r += len[i] * a.sin();
+            z += len[i] * a.cos();
+            out[i + 1] = [r * b.cos(), r * b.sin(), z];
+        }
+        out
+    }
+
+    pub fn fk(&self, q: &Joints, tool: f64) -> Pose {
+        let tip = self.chain(q, tool)[3];
+        let b = (q[0] - 90.0).to_radians();
+        let r = tip[0] * b.cos() + tip[1] * b.sin();
+        let p = q[1] + q[2] + q[3] - 270.0;
+        Pose { x: tip[0], y: tip[1], z: tip[2], pitch: wrap(if r >= 0.0 { p } else { -p }), roll: q[4] - 90.0 }
+    }
+
+    pub fn limit_violation(&self, q: &Joints) -> Option<usize> {
+        let s = self.to_servo(q);
+        (0..6).find(|&i| {
+            q[i] < self.lo[i] - 1e-6 || q[i] > self.hi[i] + 1e-6 || s[i] < SERVO_LO[i] - 1e-6 || s[i] > SERVO_HI[i] + 1e-6
+        })
+    }
+
+    /// Closed-form inverse kinematics; returns the solution nearest to `seed`.
+    pub fn ik(&self, p: &Pose, tool: f64, seed: &Joints) -> Result<Joints, IkError> {
+        let (l1, l2, l3) = (self.links[1], self.links[2], self.links[3] + tool);
+        let reach = p.x.hypot(p.y);
+        let mut best: Option<(f64, Joints)> = None;
+        let mut reachable = false;
+        for side in [1.0, -1.0] {
+            // On the vertical axis any heading works, so keep the current one.
+            let base = if reach < 1e-6 { seed[0] } else {
+                wrap(p.y.atan2(p.x).to_degrees() + if side < 0.0 { 180.0 } else { 0.0 }) + 90.0
+            };
+            let pitch = (side * p.pitch).to_radians();
+            let wr = side * reach - l3 * pitch.sin();
+            let wz = p.z - self.links[0] - l3 * pitch.cos();
+            let c = (wr * wr + wz * wz - l1 * l1 - l2 * l2) / (2.0 * l1 * l2);
+            if c.abs() > 1.0 + 1e-9 { continue; }
+            reachable = true;
+            for e in [1.0, -1.0] {
+                let elbow = e * c.clamp(-1.0, 1.0).acos();
+                let shoulder = wr.atan2(wz) - (l2 * elbow.sin()).atan2(l1 + l2 * elbow.cos());
+                let wrist = pitch - shoulder - elbow;
+                let q = [
+                    base,
+                    90.0 + wrap(shoulder.to_degrees()),
+                    90.0 + elbow.to_degrees(),
+                    90.0 + wrap(wrist.to_degrees()),
+                    90.0 + p.roll,
+                    seed[5],
+                ];
+                if self.limit_violation(&q).is_some() { continue; }
+                let d: f64 = (0..5).map(|i| (q[i] - seed[i]).powi(2)).sum();
+                if best.is_none_or(|(b, _)| d < b) { best = Some((d, q)); }
+            }
+        }
+        best.map(|b| b.1).ok_or(if reachable { IkError::JointLimit } else { IkError::OutOfReach })
+    }
+
+    pub fn to_servo(&self, q: &Joints) -> Joints {
+        std::array::from_fn(|i| {
+            let v = if self.servo_reversed[i] && i < 5 { 180.0 - q[i] } else { q[i] };
+            v + self.servo_offset[i]
+        })
+    }
+
+    pub fn from_servo(&self, s: &Joints) -> Joints {
+        std::array::from_fn(|i| {
+            let v = s[i] - self.servo_offset[i];
+            if self.servo_reversed[i] && i < 5 { 180.0 - v } else { v }
+        })
+    }
+}
