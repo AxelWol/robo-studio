@@ -540,7 +540,7 @@ fn calibration_can_reach_every_angle_the_firmware_allows() {
                 p.robot.to_servo(&c.q)[i]
             });
             ends.sort_by(f64::total_cmp);
-            assert!((ends[0] - SERVO_LO[i]).abs() < 0.3 && (ends[1] - SERVO_HI[i]).abs() < 0.3, "{} {ends:?}", NAMES[i]);
+            assert!((ends[0] - SERVO_LO[i]).abs() < AT_END / 2.0 && (ends[1] - SERVO_HI[i]).abs() < AT_END / 2.0, "{} {ends:?}", NAMES[i]);
         }
     }
 }
@@ -652,4 +652,84 @@ fn calibration_steps_cover_all_six_joints() {
     }
     let r = RobotCfg::default();
     assert!(Marks::default().mark((0, Kind::Straight), &r, &[125.0, 90.0, 90.0, 90.0, 90.0, 45.0]).unwrap_err().contains("at most 30°"));
+}
+
+#[test]
+fn saving_at_a_marked_end_still_allows_moving_upright() {
+    for i in 0..6 {
+        for side in [-1.0, 1.0] {
+            let mut p = Project::empty();
+            let mut c = Controller::new(&p);
+            let mut m = Marks::default();
+            c.q[i] += side * 20.0;
+            m.mark((i, if side < 0.0 { Kind::Lowest } else { Kind::Highest }), &p.robot, &c.q).unwrap();
+            p.robot = m.result(&p.robot).unwrap();
+            assert!(p.robot.excess(&c.q, i) > 1.0);
+            c.sync(&p);
+            c.go_to(&HOME, 80.0);
+            for _ in 0..3000 { c.tick(0.02, None); if c.state == State::Idle { break; } }
+            assert!((c.q[i] - HOME[i]).abs() < 0.01, "{} {side} {:?}", NAMES[i], c.log);
+        }
+    }
+}
+
+/// Moving upright promises 15°/s at most, also for joints with very different accelerations.
+#[test]
+fn ptp_speed_holds_for_every_joint() {
+    let mut r = RobotCfg { vmax: [144.0; 6], ..Default::default() };
+    r.acc[3] = 5.0;
+    r.acc[4] = 480.0;
+    let t = robot_core::plan::ptp(&r, &[90.0, 90.0, 90.0, 20.0, 0.0, 45.0], &HOME, 1500.0 / 144.0).unwrap();
+    let top = t.pts.windows(2).flat_map(|w| (0..6).map(move |i| (w[1][i] - w[0][i]).abs())).fold(0.0, f64::max) / t.dt;
+    assert!(top < 15.01 && top > 14.0, "{top}");
+}
+
+/// Without the new straight positions, the model would put the fingertips below the table here.
+#[test]
+fn calibration_checks_collisions_with_the_marked_straight_positions() {
+    let r = RobotCfg::default();
+    let m = Marks { straight: [None, Some(120.0), Some(120.0), Some(120.0), None, None], ..Default::default() };
+    let servo = [90.0, 120.0, 120.0, 120.0, 90.0, 45.0];
+    let reach = |r: &RobotCfg| {
+        let mut p = Project::empty();
+        p.robot = search_range(r);
+        let mut c = Controller::new(&p);
+        c.q = r.from_servo(&servo);
+        hold(&mut c, 1, 8.0);
+        r.to_servo(&c.q)[1]
+    };
+    assert!(reach(&r) < 160.0);
+    assert!((reach(&m.frame(&r)) - 165.0).abs() < AT_END);
+    // The frame already has the offsets that saving gives.
+    assert_eq!(m.frame(&r).servo_offset, m.result(&r).unwrap().servo_offset);
+}
+
+#[test]
+fn a_calibration_equal_to_the_standard_values_still_counts() {
+    let mut m = Marks::default();
+    m.straight[0] = Some(90.0);
+    let r = m.result(&RobotCfg::default()).unwrap();
+    assert_eq!(RobotCfg { calibrated: false, ..r.clone() }, RobotCfg::default());
+    let mut other = RobotCfg { servo_offset: [5.0; 6], ..Default::default() };
+    for c in [Calibration::of(&r), Calibration::load(&Calibration::of(&r).save()).unwrap()] {
+        let mut o = other.clone();
+        assert!(c.carry_over(&mut o));
+        assert_eq!(o, r);
+    }
+    assert!(!Calibration::default().carry_over(&mut other) && other.servo_offset == [5.0; 6]);
+    // It survives the project file. Files from before this setting still open.
+    let mut p = Project::empty();
+    p.robot = r;
+    let text = p.save();
+    assert!(Project::load(&text).unwrap().robot.calibrated);
+    let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+    v["robot"].as_object_mut().unwrap().remove("calibrated").unwrap();
+    assert!(!Project::load(&v.to_string()).unwrap().robot.calibrated);
+}
+
+#[test]
+fn only_the_very_end_of_the_firmware_range_needs_no_margin() {
+    let r = RobotCfg::default();
+    let lo = |s: f64| Marks { low: [None, Some(s), None, None, None, None], ..Default::default() }.result(&r).unwrap().lo[1];
+    assert_eq!((lo(15.0), lo(15.4)), (15.0, 18.0));
 }
