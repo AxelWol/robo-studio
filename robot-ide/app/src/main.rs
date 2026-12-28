@@ -863,7 +863,9 @@ fn rename(p: &mut Project, f: &dyn Fn(&mut Cmd)) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        host::window_icon(_frame);
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
         let dt = (now - self.last_time).clamp(0.0, 0.1);
@@ -930,7 +932,8 @@ impl eframe::App for App {
 fn main() {
     let options = eframe::NativeOptions {
         depth_buffer: 24,
-        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 880.0]).with_min_inner_size([1000.0, 640.0]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([1400.0, 880.0]).with_min_inner_size([1000.0, 640.0])
+            .with_icon(egui::IconData::default()), // empty: host::window_icon sets the real one
         ..Default::default()
     };
     if let Err(e) = eframe::run_native("Braccio Studio", options, Box::new(|cc| Ok(Box::new(App::new(cc))))) {
