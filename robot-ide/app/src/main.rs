@@ -107,6 +107,8 @@ struct App {
     calibration: Calibration,
     /// Whether the calibration window was open in the last frame.
     was_calibrating: bool,
+    /// The simulated cell from before the calibration: project items, their current state and the held part.
+    cell: Option<(Vec<Item>, Vec<Item>, Option<(usize, [f64; 3])>)>,
     // Gamepad.
     pad_prev: [bool; 17],
     pad_on: bool,
@@ -143,7 +145,7 @@ impl App {
             renderer, c: Controller::new(&p), cam: Default::default(), left: Left::Program, bottom: Bottom::Joints, prog: 0, sel: None, sel_item: None,
             check: None, show_reach: false, show_trace: true, hist: VecDeque::new(), trace: VecDeque::new(), log, cart_jog: false, jog_speed: 0.5,
             port: "COM11".into(), mode: Mode::Slow, live: false, arm: None, arm_power: 0.0, arm_top: 1.0, was_connected: false, last_send: 0.0, power_on: None, power_off: None,
-            calibrating: None, marks: Default::default(), calibration: Calibration::of(&p.robot), was_calibrating: false,
+            calibrating: None, marks: Default::default(), calibration: Calibration::of(&p.robot), was_calibrating: false, cell: None,
             pad_prev: [false; 17], pad_on: false, pad_enable: false, seen: p.clone(), committed: p.clone(), changed: 0.0, undo: vec![], redo: vec![], last_time: 0.0, p,
         }
     }
@@ -699,6 +701,7 @@ impl App {
         });
         if self.live { ui.small("To type in values or import a file, leave live mode first."); }
         let (lo, hi) = self.p.robot.widest();
+        let before = Calibration::of(&self.p.robot);
         let r = &mut self.p.robot;
         ui.add_enabled_ui(!self.live && !locked, |ui| {
             egui::Grid::new("cal").striped(true).show(ui, |ui| {
@@ -720,6 +723,8 @@ impl App {
             ui.horizontal_wrapped(|ui| for (k, n) in ["Shoulder height ", "Upper arm ", "Forearm ", "Wrist to tip "].into_iter().enumerate() { ui.add(DragValue::new(&mut r.links[k]).range(10.0..=500.0).prefix(n)); });
             ui.add(DragValue::new(&mut r.table_clearance).range(0.0..=100.0).prefix("Fingertip clearance to table ").suffix(" mm"));
         });
+        // Values typed in here are meant for this arm.
+        if Calibration::of(r) != before { r.borrowed = false; }
         ui.separator();
         ui.checkbox(&mut self.show_reach, "Show reachable area at the current height and tilt");
         ui.checkbox(&mut self.show_trace, "Show tool path");
@@ -740,6 +745,7 @@ impl App {
         let cal = self.calibrating.as_mut()?;
         if cal.real != self.live {
             self.calibrating = None;
+            self.c.abort();
             self.say(false, "Calibration closed, because the arm went live or left live mode. Your marks are kept until you start the other mode");
             return None;
         }
@@ -747,7 +753,9 @@ impl App {
         let marks = &mut self.marks.1;
         let q = self.c.q;
         let idle = self.c.state == State::Idle;
-        let still = idle && !self.c.moving();
+        // How far the real arm is behind the pose it was sent.
+        let lag = if !cal.real { 0.0 } else { self.arm.map_or(f64::MAX, |a| (0..6).map(|k| (a[k] - q[k]).abs()).fold(0.0, f64::max)) };
+        let still = idle && !self.c.moving() && lag < 0.2;
         let upright = marks.upright(robot);
         let is_upright = (0..6).all(|k| (q[k] - upright[k]).abs() < 0.5);
         if still && is_upright { cal.ready = true; }
@@ -793,7 +801,7 @@ impl App {
                                 move_up = ui.add(big("Move upright", blue)).clicked();
                                 if ui.button("Stay here").on_hover_text("Go on from the current pose, for example if something is in the way").clicked() { cal.ready = true; }
                             });
-                        } else { ui.colored_label(AMBER, if self.c.state == State::Running { "Moving… Esc stops the arm." } else { "The arm stopped on its way. Press End or Acknowledge at the top, then try again." }); }
+                        } else { ui.colored_label(AMBER, if matches!(self.c.state, State::Running | State::Idle) { "Moving… Esc stops the arm." } else { "The arm stopped on its way. Press End or Acknowledge at the top, then try again." }); }
                     } else {
                         ui.label(HOW[n]);
                         ui.horizontal(|ui| {
@@ -879,9 +887,16 @@ impl App {
             cal.page = CalPage::Saved;
             self.p.robot = r;
             self.marks.1 = Marks::default();
+            // Written at once, in case the app is closed right away.
+            self.seen = self.p.clone();
+            self.check = None;
+            self.commit();
             self.say(false, "Calibration saved");
         }
         if close { self.calibrating = None; self.c.abort(); return None; }
+        // Do not run ahead of the arm, and stop at once when the button is let go.
+        if lag > 3.0 { v = 0.0; }
+        if v == 0.0 && self.c.state == State::Idle && self.c.moving() { self.c.abort(); }
         (v != 0.0).then(|| Jog::Joint(std::array::from_fn(|k| if k == joint { v * speed.min(self.p.robot.vmax[k]) } else { 0.0 })))
     }
     fn inspector(&mut self, ui: &mut Ui) {
@@ -1176,10 +1191,14 @@ impl eframe::App for App {
         // Simulation step, in slices so that collision checks stay fine-grained.
         self.follow_calibration();
         if self.calibrating.is_some() {
+            if self.cell.is_none() { self.cell = Some((self.p.items.clone(), self.c.items.clone(), self.c.held)); }
             // Only the controller sees the widened limits, so they are never saved. Parts would only get in the way.
             let items = self.p.items.iter().filter(|i| !i.part).cloned().collect();
             self.c.sync(&Project { robot: search_range(&self.frame()), items, ..self.p.clone() });
-        } else { self.c.sync(&self.p); }
+        } else {
+            self.c.sync(&self.p);
+            if let Some((project, items, held)) = self.cell.take() && project == self.p.items { (self.c.items, self.c.held) = (items, held); }
+        }
         // The arm must stand still while it powers on.
         if self.powering() { jog = None; self.c.abort(); }
         let chosen = self.c.speed_override;
