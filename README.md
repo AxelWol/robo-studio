@@ -105,6 +105,7 @@ If Windows lists the controller but the app does not detect it, switch the contr
 | `tests/` | Firmware tests in a small emulator |
 | `robot-ide/core/` | Kinematics, planning, program execution, arm protocol |
 | `robot-ide/app/` | User interface, 3D view, Windows and browser access |
+| `robot-ide/app/icon.ico`, `robot-ide/app/make-icon.ps1` | App icon in 16 sizes from 16 to 256 pixels, and the script that draws it |
 | `robot-ide/web/`, `robot-ide/start.ps1` | Browser version and its local server |
 
 ## Contributing
