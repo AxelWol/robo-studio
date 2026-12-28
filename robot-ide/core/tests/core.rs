@@ -168,7 +168,7 @@ fn demo_moves_both_cubes_to_the_tray_at_every_speed() {
 fn random_points_demo_visits_20_reachable_points() {
     let mut slow = 0.0f64;
     for seed in 0..60 {
-        let p = (DEMOS[2].make)(&RobotCfg::default(), seed).unwrap();
+        let p = DEMOS[2].open(&RobotCfg::default(), seed).unwrap();
         assert_eq!(p.points.len(), 21);
         let d = dry_run(&Controller::new(&p), "Main");
         assert!(d.problem.is_none(), "seed {seed}: {:?}", d.problem);
@@ -180,11 +180,11 @@ fn random_points_demo_visits_20_reachable_points() {
         }
     }
     println!("longest at 1x: {slow:.0} s");
-    let points = |seed| (DEMOS[2].make)(&RobotCfg::default(), seed).unwrap().points;
+    let points = |seed| DEMOS[2].open(&RobotCfg::default(), seed).unwrap().points;
     assert!(points(1) == points(1) && points(1) != points(2));
 
     // Run one for real and check that the arm stops at every point in turn.
-    let p = (DEMOS[2].make)(&RobotCfg::default(), 7).unwrap();
+    let p = DEMOS[2].open(&RobotCfg::default(), 7).unwrap();
     let mut c = Controller::new(&p);
     c.start("Main", false);
     let mut next = 1;
@@ -198,7 +198,7 @@ fn random_points_demo_visits_20_reachable_points() {
 
 #[test]
 fn stacking_demo_builds_a_straight_tower_without_touching_anything() {
-    let p0 = (DEMOS[1].make)(&RobotCfg::default(), 0).unwrap();
+    let p0 = DEMOS[1].open(&RobotCfg::default(), 0).unwrap();
     for factor in [1.0, 3.0, 5.0, MAX_FACTOR] {
         let mut p = p0.clone();
         p.robot.set_speed_factor(factor);
@@ -241,10 +241,10 @@ fn demos_keep_the_robot_settings_and_report_impossible_ones() {
     let mut r = RobotCfg { servo_offset: [2.0, -5.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
     r.set_speed_factor(5.0);
     for d in &DEMOS {
-        let p = (d.make)(&r, 3).unwrap();
+        let p = d.open(&r, 3).unwrap();
         assert_eq!(p.robot, r, "{}", d.name);
         assert!(dry_run(&Controller::new(&p), "Main").problem.is_none(), "{}", d.name);
-        assert!((d.make)(&RobotCfg { hi: [91.0; 6], lo: [89.0; 6], ..r.clone() }, 3).is_err(), "{}", d.name);
+        assert!(d.open(&RobotCfg { hi: [91.0; 6], lo: [89.0; 6], ..r.clone() }, 3).is_err(), "{}", d.name);
     }
 }
 
@@ -372,7 +372,7 @@ fn project_round_trips_and_rejects_garbage() {
 
 /// Runs a demo to its end. `inputs` may switch signals; it gets the running controller at every step.
 fn finish(name: &str, mut inputs: impl FnMut(&mut Controller)) -> Controller {
-    let p = (DEMOS.iter().find(|d| d.name == name).unwrap().make)(&RobotCfg::default(), 0).unwrap();
+    let p = DEMOS.iter().find(|d| d.name == name).unwrap().open(&RobotCfg::default(), 0).unwrap();
     let mut c = Controller::new(&p);
     c.start("Main", false);
     for _ in 0..20_000 { c.tick(0.02, None); inputs(&mut c); if matches!(c.state, State::Idle | State::Fault) { break; } }
@@ -387,7 +387,7 @@ fn every_demo_passes_the_check_at_every_speed() {
         for factor in [1.0, 3.0, 5.0, MAX_FACTOR] {
             let mut r = RobotCfg::default();
             r.set_speed_factor(factor);
-            let p = match (d.make)(&r, 5) { Ok(p) => p, Err(e) => { bad.push(format!("{}: {e}", d.name)); break; } };
+            let p = match d.open(&r, 5) { Ok(p) => p, Err(e) => { bad.push(format!("{}: {e}", d.name)); break; } };
             let run = dry_run(&Controller::new(&p), "Main");
             if let Some((_, e)) = run.problem { bad.push(format!("{} at {factor}x: {e}", d.name)); break; }
             if factor == 1.0 { println!("{}: {:.0} s", d.name, run.seconds); }
@@ -441,7 +441,7 @@ fn a_variable_starting_with_in_is_not_an_input() {
 
 #[test]
 fn wall_example_needs_its_detour() {
-    let mut p = (DEMOS.iter().find(|d| d.name == "Over the wall").unwrap().make)(&RobotCfg::default(), 0).unwrap();
+    let mut p = DEMOS.iter().find(|d| d.name == "Over the wall").unwrap().open(&RobotCfg::default(), 0).unwrap();
     for n in &mut p.programs[0].body { if matches!(n.cmd, Cmd::Lin { blend, .. } if blend > 0.0) { n.enabled = false; } }
     let d = dry_run(&Controller::new(&p), "Main");
     assert!(d.problem.as_ref().is_some_and(|p| p.1.contains("Wall")), "{:?}", d.problem);
@@ -453,7 +453,7 @@ fn manual_matches_the_examples() {
     let manual = include_str!("../../../MANUAL.md").replace('\r', "");
     let mut missing = String::new();
     for d in DEMOS.iter().filter(|d| d.group.starts_with("Examples")) {
-        let p = (d.make)(&RobotCfg::default(), 0).unwrap();
+        let p = d.open(&RobotCfg::default(), 0).unwrap();
         let points: Vec<_> = p.points[1..].iter().map(|t| { let e = p.robot.fk(&t.q, 0.0); format!("`{}` X {:.0}, Y {:.0}, Z {:.0}, tilt {:.0}°", t.name, e.x, e.y + 0.0, e.z, e.pitch).replace("-0,", "0,") }).collect();
         let list = listing(&p);
         let want = format!("Points: {}\n\n```text\n{}```\n", points.join("; "), &list[list.find("DEF ").unwrap()..]);
@@ -466,14 +466,46 @@ fn manual_matches_the_examples() {
 fn examples_open_with_a_narrower_gripper_range() {
     let mut r = RobotCfg::default();
     r.lo[5] = 30.0;
-    let p = (DEMOS.iter().find(|d| d.name == "First moves").unwrap().make)(&r, 0).unwrap();
+    let p = DEMOS.iter().find(|d| d.name == "First moves").unwrap().open(&r, 0).unwrap();
     assert!(dry_run(&Controller::new(&p), "Main").problem.is_none());
+}
+
+/// A demo either says which gripper range it needs, or it runs. Nothing may open and then stop at a gripper limit.
+#[test]
+fn demos_name_the_gripper_range_they_need() {
+    let with = |lo: f64, hi: f64, offset: f64| {
+        let mut r = RobotCfg::default();
+        (r.lo[5], r.hi[5], r.servo_offset[5]) = (lo, hi, offset);
+        r
+    };
+    for (lo, hi, offset) in [(10.0, 73.0, 0.0), (15.0, 65.0, 0.0), (16.0, 73.0, 0.0), (30.0, 73.0, 0.0), (10.0, 60.0, 0.0), (10.0, 73.0, 8.0), (10.0, 73.0, 9.0), (10.0, 73.0, 30.0), (10.0, 73.0, -30.0), (50.0, 73.0, 0.0), (10.0, 40.0, 0.0)] {
+        let r = with(lo, hi, offset);
+        let mut opened = 0;
+        for d in &DEMOS {
+            match d.open(&r, 3) {
+                Ok(p) => {
+                    opened += 1;
+                    assert_eq!(p.robot, r);
+                    let run = dry_run(&Controller::new(&p), "Main");
+                    assert!(run.problem.is_none(), "{} with {lo} to {hi}, offset {offset}: {:?}", d.name, run.problem);
+                }
+                Err(e) => assert!(e.starts_with("it needs the gripper "), "{}: {e}", d.name),
+            }
+        }
+        println!("{lo} to {hi}, offset {offset}: {opened} open");
+        let all = lo <= 15.0 && hi >= 65.0 && (0.0..=8.0).contains(&offset);
+        assert_eq!(opened == DEMOS.len(), all);
+        assert_eq!(opened == 0, lo > 45.0 || hi < 45.0 || offset > 28.0);
+    }
+    let error = |name: &str, r: RobotCfg| DEMOS.iter().find(|d| d.name == name).unwrap().open(&r, 0).unwrap_err();
+    assert_eq!(error("Gripper and wait", with(30.0, 73.0, 0.0)), "it needs the gripper from 15° to 65°, but Setup allows 30° to 73°");
+    assert_eq!(error("First moves", with(10.0, 73.0, 30.0)), "it needs the gripper at 45°, but Setup allows 10° to 43°");
 }
 
 /// The steps under "Draw a house" in MANUAL.md: clearance 5 mm, PAPER 10 mm lower.
 #[test]
 fn house_can_be_drawn_on_a_10_mm_board() {
-    let mut p = (DEMOS.iter().find(|d| d.name == "Draw a house").unwrap().make)(&RobotCfg::default(), 0).unwrap();
+    let mut p = DEMOS.iter().find(|d| d.name == "Draw a house").unwrap().open(&RobotCfg::default(), 0).unwrap();
     let q = p.points[1].q;
     let mut pose = p.robot.fk(&q, 0.0);
     pose.z -= 10.0;
