@@ -1,6 +1,6 @@
 # Assembles firmware.asm into firmware.bin (1024 bytes, 4 flash pages).
 $ErrorActionPreference='Stop'
-$src=Get-Content "$PSScriptRoot\firmware.asm" -Raw
+$src=Get-Content "$PSScriptRoot/firmware.asm" -Raw
 # Pulse code per joint: base D11=PB5, shoulder D10=PB4, elbow D9=PH6, wrist pitch D6=PH3, wrist roll D5=PE3, gripper D3=PE5
 $pins=@(@('B',5),@('B',4),@('H',6),@('H',3),@('E',3),@('E',5)); $p=''
 for($i=0;$i -lt 6;$i++){ $port,$bit=$pins[$i]; $a=0x200+2*$i
@@ -49,5 +49,5 @@ foreach($l in $lines){ if($l -match ':$'){continue}; foreach($x in @(Enc $l $wor
 if($words.Count -ne $pc -or $pc -gt 512){throw "size $($words.Count)/$pc"}
 $bin=[byte[]]::new(1024); [Array]::Fill($bin,[byte]255)
 for($i=0;$i -lt $words.Count;$i++){ $bin[2*$i]=$words[$i] -band 255; $bin[2*$i+1]=$words[$i] -shr 8 }
-[IO.File]::WriteAllBytes("$PSScriptRoot\firmware.bin",$bin)
+[IO.File]::WriteAllBytes("$PSScriptRoot/firmware.bin",$bin)
 "Assembled $($words.Count*2) bytes; $($known.Count) opcode checks passed"
