@@ -790,3 +790,29 @@ fn projects_with_absurd_servo_offsets_are_refused() {
         assert_eq!(Project::load(&p.save()).is_ok(), ok, "{offset}");
     }
 }
+
+/// The deepest contact stays the same here, while the fingertips turn into the obstacle.
+#[test]
+fn a_new_contact_elsewhere_on_a_touching_part_counts() {
+    let mut p = Project::empty();
+    p.items = vec![Item { name: "Post".into(), pos: [50.0, 0.0, 450.0], size: [60.0, 60.0, 300.0], part: false }];
+    let ends = [-8.0, 8.0].map(|v| { let mut c = Controller::new(&p); hold(&mut c, 3, v); c.q[3] - 90.0 });
+    let toward = if p.robot.fk(&[90.0, 90.0, 90.0, 100.0, 90.0, 45.0], 0.0).x > 0.0 { ends[1] } else { ends[0] };
+    assert!(toward.abs() < 3.0, "{ends:?}");
+    assert!(ends.iter().any(|e| e.abs() > 45.0), "{ends:?}");
+}
+
+#[test]
+fn the_log_names_the_obstacle_that_blocks_now() {
+    let mut p = Project::empty();
+    let start = [90.0, 150.0, 90.0, 90.0, 90.0, 45.0];
+    let tip = p.robot.fk(&start, 0.0);
+    p.items = [("Left", 35.0), ("Right", -45.0)].map(|(n, y)| Item { name: n.into(), pos: [tip.x, tip.y + y, tip.z], size: [60.0; 3], part: false }).to_vec();
+    let mut c = Controller::new(&p);
+    c.q = start;
+    for (v, name) in [(8.0, "Left"), (-8.0, "Right")] {
+        c.log.clear();
+        hold(&mut c, 0, v);
+        assert!(c.log.iter().any(|l| l.1.contains(name)), "{name} {:?} {:?}", c.q, c.log);
+    }
+}
