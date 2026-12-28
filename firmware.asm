@@ -1,8 +1,8 @@
-; Braccio servo firmware, ATmega2560 @16 MHz. UART 9600 8N1. Timer3 = 0.5 us time base.
+; Braccio servo firmware, ATmega2560 @16 MHz. UART 38400 8N1. Timer3 = 0.5 us time base.
 ; Host packet: A5, power, 6 x u16 target (0.5 us ticks, little endian), xor.  power: 0 off, 1 soft, 2 full, 3 freeze
-; Reply:       5A, power + 0x10, 6 x u16 current, xor.  0x10 marks this version: 24 ticks/20 ms instead of 8.
-; Boots with servo power off. Joint limits and a speed cap of 24 ticks/20 ms (about 58 deg/s) are enforced here.
-; SRAM: 0x200 current, 0x20C target, 0x220 packet, 0x230 reply. r1=0 r3=reply bytes left r20=rx index r21=power r22:23=frame start
+; Reply:       5A, power + 0x30, 6 x u16 current, xor.  0x10: 24 ticks/20 ms and 9600 baud, 0x20: 64 ticks/20 ms and 38400 baud.
+; Boots with servo power off. Joint limits and a speed cap of 64 ticks/20 ms (about 155 deg/s) are enforced here.
+; SRAM: 0x200 current, 0x20C target, 0x220 packet, 0x230 reply. r1=0 r3=reply bytes left r4:7=pulse start, width r20=rx index r21=power r22:23=frame start
  cli
  ldi r16,0x21
  out 0x3E,r16
@@ -19,7 +19,7 @@
  ldi r16,0x02
  sts 0xC0,r16
  sts 0xC5,r1
- ldi r16,207
+ ldi r16,51
  sts 0xC4,r16
  ldi r16,0x06
  sts 0xC2,r16
@@ -75,18 +75,18 @@ ramp:
  sub r26,r24
  sbc r27,r25
  brmi neg
- cpi r26,25
+ cpi r26,65
  cpc r27,r1
  brlo addit
- ldi r26,24
+ ldi r26,64
  ldi r27,0
  rjmp addit
 neg:
- cpi r26,0xE8
+ cpi r26,0xC0
  ldi r18,0xFF
  cpc r27,r18
  brge addit
- ldi r26,0xE8
+ ldi r26,0xC0
  ldi r27,0xFF
 addit:
  add r24,r26
@@ -226,7 +226,7 @@ status:
  ldi r19,0x5A
  st X+,r19
  mov r17,r21
- ori r17,0x10
+ ori r17,0x30
  eor r19,r17
  st X+,r17
  ldi r28,0x00
