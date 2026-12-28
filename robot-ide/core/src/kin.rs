@@ -28,6 +28,9 @@ pub struct RobotCfg {
     pub servo_offset: Joints,
     pub servo_reversed: [bool; 6],
     pub table_clearance: f64,
+    /// Whether a calibration was saved or imported. Its values may well equal the standard ones.
+    #[serde(default)]
+    pub calibrated: bool,
 }
 
 impl Default for RobotCfg {
@@ -41,6 +44,7 @@ impl Default for RobotCfg {
             servo_offset: [0.0; 6],
             servo_reversed: [false; 6],
             table_clearance: 15.0,
+            calibrated: false,
         }
     }
 }

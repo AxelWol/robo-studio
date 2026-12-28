@@ -18,6 +18,9 @@ pub struct Calibration {
     pub servo_reversed: [bool; 6],
     pub lo: Joints,
     pub hi: Joints,
+    /// See `RobotCfg::calibrated`. A calibration file always counts as one.
+    #[serde(skip)]
+    calibrated: bool,
 }
 
 impl Default for Calibration {
@@ -26,19 +29,20 @@ impl Default for Calibration {
 
 impl Calibration {
     pub fn of(r: &RobotCfg) -> Self {
-        Self { kind: KIND.into(), version: 1, servo_offset: r.servo_offset, servo_reversed: r.servo_reversed, lo: r.lo, hi: r.hi }
+        Self { kind: KIND.into(), version: 1, servo_offset: r.servo_offset, servo_reversed: r.servo_reversed, lo: r.lo, hi: r.hi, calibrated: r.calibrated }
     }
 
     pub fn apply(&self, r: &mut RobotCfg) {
-        (r.servo_offset, r.servo_reversed, r.lo, r.hi) = (self.servo_offset, self.servo_reversed, self.lo, self.hi);
+        (r.servo_offset, r.servo_reversed, r.lo, r.hi, r.calibrated) = (self.servo_offset, self.servo_reversed, self.lo, self.hi, self.calibrated);
     }
 
     /// Puts this arm's calibration into a project from elsewhere, unless this arm was never calibrated.
     /// Returns whether that changed the project.
     pub fn carry_over(&self, r: &mut RobotCfg) -> bool {
-        if *self == Self::default() || *self == Self::of(r) { return false; }
+        if *self == Self::default() { return false; }
+        let same = Self { calibrated: self.calibrated, ..Self::of(r) } == *self;
         self.apply(r);
-        true
+        !same
     }
 
     pub fn save(&self) -> String { serde_json::to_string_pretty(self).expect("calibration serialises") }
@@ -48,12 +52,13 @@ impl Calibration {
     }
 
     pub fn load(s: &str) -> Result<Self, String> {
-        let c: Self = serde_json::from_str(s).map_err(|e| format!("not a valid calibration file: {e}"))?;
+        let mut c: Self = serde_json::from_str(s).map_err(|e| format!("not a valid calibration file: {e}"))?;
         if c.kind != KIND { return Err("not a calibration file".into()); }
         if c.version != 1 { return Err(format!("calibration version {} is not supported", c.version)); }
         let mut r = RobotCfg::default();
         c.apply(&mut r);
         check(&r)?;
+        c.calibrated = true;
         Ok(c)
     }
 }
@@ -89,6 +94,8 @@ pub const STEPS: [(usize, Kind); 17] = {
 };
 /// An end this close to the upright pose is surely a mistake.
 const LEAST: f64 = 10.0;
+/// A joint this close to the end of the firmware's range has reached it.
+pub const AT_END: f64 = 0.1;
 
 /// Marks in servo degrees, so that they stay valid whatever the offsets are.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -103,6 +110,16 @@ impl Marks {
 
     pub fn get(&self, (i, kind): (usize, Kind)) -> Option<f64> {
         match kind { Kind::Straight => self.straight[i], Kind::Lowest => self.low[i], Kind::Highest => self.high[i] }
+    }
+
+    /// The settings with the straight positions marked so far, so that the model shows the arm as it really stands.
+    pub fn frame(&self, r: &RobotCfg) -> RobotCfg {
+        let mut r = r.clone();
+        for i in 0..5 {
+            // 90° is the middle in both directions, so this also holds for a reversed servo.
+            if let Some(s) = self.straight[i] { r.servo_offset[i] = ((s - 90.0) * 10.0).round() / 10.0; }
+        }
+        r
     }
 
     /// The upright pose as far as it is known: at the straight marks, otherwise HOME.
@@ -128,17 +145,14 @@ impl Marks {
 
     /// The settings that follow from the marks. What was not marked keeps its real position.
     pub fn result(&self, old: &RobotCfg) -> Result<RobotCfg, String> {
-        let mut r = old.clone();
-        for i in 0..5 {
-            // 90° is the middle in both directions, so this also holds for a reversed servo.
-            if let Some(s) = self.straight[i] { r.servo_offset[i] = ((s - 90.0) * 10.0).round() / 10.0; }
-        }
+        let mut r = self.frame(old);
+        r.calibrated |= !self.is_empty();
         let (was_lo, was_hi) = (old.to_servo(&old.lo), old.to_servo(&old.hi));
         let lo = r.from_servo(&std::array::from_fn(|i| self.low[i].unwrap_or(was_lo[i])));
         let hi = r.from_servo(&std::array::from_fn(|i| self.high[i].unwrap_or(was_hi[i])));
         for i in 0..6 {
             // Where the firmware ended the search, nothing was touched and no margin is needed.
-            let margin = |s: f64| if s < SERVO_LO[i] + 0.5 || s > SERVO_HI[i] - 0.5 { 0.0 } else { MARGIN };
+            let margin = |s: f64| if s < SERVO_LO[i] + AT_END || s > SERVO_HI[i] - AT_END { 0.0 } else { MARGIN };
             r.lo[i] = self.low[i].map_or(lo[i], |s| (lo[i] + margin(s) - 1e-6).ceil()).max(SERVO_LO[i]);
             r.hi[i] = self.high[i].map_or(hi[i], |s| (hi[i] - margin(s) + 1e-6).floor()).min(SERVO_HI[i]);
         }
