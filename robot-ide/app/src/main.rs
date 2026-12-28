@@ -59,6 +59,7 @@ struct App {
     live: bool,
     arm: Option<Joints>,
     arm_power: f64,
+    arm_fast: bool,
     was_connected: bool,
     last_send: f64,
     power_on: Option<PowerOn>,
@@ -97,7 +98,7 @@ impl App {
         Self {
             renderer, c: Controller::new(&p), cam: Default::default(), left: Left::Program, bottom: Bottom::Joints, prog: 0, sel: None, sel_item: None,
             check: None, show_reach: false, show_trace: true, hist: VecDeque::new(), trace: VecDeque::new(), log, cart_jog: false, jog_speed: 0.5,
-            port: "COM11".into(), mode: Mode::Slow, live: false, arm: None, arm_power: 0.0, was_connected: false, last_send: 0.0, power_on: None,
+            port: "COM11".into(), mode: Mode::Slow, live: false, arm: None, arm_power: 0.0, arm_fast: false, was_connected: false, last_send: 0.0, power_on: None,
             pad_prev: [false; 17], pad_on: false, pad_enable: false, seen: p.clone(), committed: p.clone(), changed: 0.0, undo: vec![], redo: vec![], last_time: 0.0, p,
         }
     }
@@ -153,6 +154,10 @@ impl App {
     fn go_live(&mut self) {
         let Some(q) = self.arm else { return };
         self.c.abort();
+        if !self.arm_fast && self.p.robot.speed_factor() > 1.0 {
+            self.p.robot.set_speed_factor(1.0);
+            self.say(true, "Speed set to 1x: the board has the old firmware");
+        }
         self.c.q = q;
         self.live = true;
         self.say(false, "Live: the arm now follows the simulation");
@@ -164,10 +169,13 @@ impl App {
         if connected && l[2] > 0.0 {
             self.arm = Some(self.p.robot.from_servo(&std::array::from_fn(|i| l[7 + i])));
             self.arm_power = l[6];
+            self.arm_fast = l.get(13).is_some_and(|v| *v > 0.0);
         }
         if connected != self.was_connected {
             self.was_connected = connected;
-            self.say(false, if connected { "Arm connected" } else { "Arm disconnected" });
+            if self.live { self.c.pause(); }
+            let why = host::link_error();
+            if connected { self.say(false, "Arm connected"); } else if why.is_empty() { self.say(false, "Arm disconnected"); } else { self.say(true, format!("Lost the arm: {why}")); }
             if !connected { self.live = false; self.arm = None; self.arm_power = 0.0; self.power_on = None; }
         }
         if !connected { return; }
@@ -179,7 +187,8 @@ impl App {
         if self.live && self.arm_power != 2.0 { self.live = false; self.c.pause(); self.say(true, "The arm lost servo power"); }
         if self.live && let Some(a) = self.arm {
             let lag = (0..6).map(|i| (a[i] - self.c.q[i]).abs()).fold(0.0, f64::max);
-            if lag > 15.0 && self.c.state == State::Running { self.c.pause(); self.say(true, format!("Paused: the arm lags {lag:.0}° behind")); }
+            // At higher speeds the arm trails further behind, because of the time each command takes.
+            if lag > 12.0 + 5.0 * self.p.robot.speed_factor() && self.c.state == State::Running { self.c.pause(); self.say(true, format!("Paused: the arm lags {lag:.0}° behind")); }
         }
         if l[1] > 0.0 { return; }
         let powering = self.power_on.as_ref().and_then(|p| p.since);
@@ -190,7 +199,7 @@ impl App {
                 if now - t0 < 3.0 { host::send(1, &s); } else if self.arm_power == 2.0 { self.power_on = None; self.go_live(); } else { host::send(2, &s); }
             }
         } else if self.live {
-            if now - self.last_send > 0.045 { self.last_send = now; host::send(2, &self.p.robot.to_servo(&self.c.q)); }
+            if now - self.last_send > 0.03 { self.last_send = now; host::send(2, &self.p.robot.to_servo(&self.c.q)); }
         } else if now - self.last_send > 0.5 { self.last_send = now; host::state(); }
     }
 
@@ -201,6 +210,7 @@ impl App {
             self.pad_on = g[0] > 0.0;
             self.say(false, if self.pad_on { "Controller connected" } else { "Controller disconnected" });
         }
+        if !self.pad_on && self.pad_enable && self.live && self.c.state == State::Running { self.c.pause(); self.say(true, "Paused: controller lost"); }
         if !self.pad_on { self.pad_enable = false; self.pad_prev = [false; 17]; return None; }
         let b = |i: usize| g[1 + i];
         let now: [bool; 17] = std::array::from_fn(|i| b(i) > 0.5);
@@ -213,6 +223,7 @@ impl App {
         if released && self.live && self.c.state == State::Running { self.c.pause(); self.say(false, "Paused: LB released"); }
         if hit[3] { self.cart_jog = !self.cart_jog; }
         if hit[2] { self.teach(); }
+        if hit[14] || hit[15] { self.jog_speed = (self.jog_speed + if hit[15] { 0.1 } else { -0.1 }).clamp(0.05, 1.0); }
         if hit[0] { if self.c.state == State::Running { self.c.pause(); } else if allowed { self.run(false); } else { self.say(false, "Hold LB to start the arm"); } }
         if !allowed { return None; }
         let ax = |i: usize| { let v = g[18 + i]; if v.abs() < 0.18 { 0.0 } else { (v.abs() - 0.18) / 0.82 * v.signum() } };
@@ -220,14 +231,17 @@ impl App {
         let grip = b(7) - b(6);
         let v = if self.cart_jog { [-ax(1), -ax(0), -ax(3), dpad, ax(2), grip] } else { [-ax(0), -ax(1), -ax(3), dpad, ax(2), grip] };
         if v.iter().all(|x| *x == 0.0) { return None; }
-        Some(self.jog(v))
+        // RB: fine positioning.
+        Some(self.jog(if now[5] { v.map(|x| x * 0.25) } else { v }))
     }
 
     /// Turns -1..1 per axis into a jog at the chosen speed.
     fn jog(&self, v: [f64; 6]) -> Jog {
         let k = self.jog_speed * if self.mode == Mode::Slow { 0.6 } else { 1.0 };
-        if self.cart_jog { Jog::Cart([v[0] * 80.0 * k, v[1] * 80.0 * k, v[2] * 80.0 * k, v[3] * 18.0 * k, v[4] * 18.0 * k, v[5] * 18.0 * k]) }
-        else { Jog::Joint(v.map(|x| x * 18.0 * k)) }
+        let r = &self.p.robot;
+        let mm = 80.0 * r.speed_factor() * k;
+        if self.cart_jog { Jog::Cart([v[0] * mm, v[1] * mm, v[2] * mm, v[3] * r.vmax[3] * k, v[4] * r.vmax[4] * k, v[5] * r.vmax[5] * k]) }
+        else { Jog::Joint(std::array::from_fn(|i| v[i] * r.vmax[i] * k)) }
     }
 
     fn history(&mut self, now: f64, down: bool) {
@@ -304,7 +318,7 @@ impl App {
     fn arm_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if !self.was_connected {
-                ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(60.0));
+                ui.add(egui::TextEdit::singleline(&mut self.port).desired_width(60.0)).on_hover_text("If this port does not exist, the Arduino is searched for");
                 if ui.button("Connect").clicked() { host::connect(self.port.trim()); }
                 return;
             }
@@ -326,6 +340,18 @@ impl App {
             });
         });
         ui.small("The arm has no position sensors. It reports commanded angles.");
+    }
+
+    /// Speed and acceleration of the whole robot, for programs and jogging alike.
+    fn speed_setting(&mut self, ui: &mut Ui) {
+        let max = if self.was_connected && !self.arm_fast { 1.0 } else { MAX_FACTOR };
+        let mut f = self.p.robot.speed_factor();
+        ui.horizontal(|ui| {
+            ui.strong("Arm speed");
+            for s in [1.0, 2.0, 3.0] { if ui.add_enabled(!self.locked() && s <= max, egui::Button::selectable((f - s).abs() < 0.01, format!("{s:.0}x"))).clicked() { f = s; } }
+            if ui.add_enabled(!self.locked(), DragValue::new(&mut f).range(0.2..=max).speed(0.02).fixed_decimals(1).suffix("x")).changed() || (f - self.p.robot.speed_factor()).abs() > 0.01 { self.p.robot.set_speed_factor(f); }
+        }).response.on_hover_text("Highest joint speed: 1x is 18°/s, 3x is 54°/s");
+        if max == 1.0 { ui.small("The board has the old firmware. Install the new one with flash.ps1 for up to 3x."); }
     }
 
     fn power_dialog(&mut self, ctx: &egui::Context, now: f64) {
@@ -558,14 +584,14 @@ impl App {
                 }
                 Cmd::Lin { to, speed, blend } => {
                     target(ui, "Target", to, &points);
-                    ui.add(egui::Slider::new(speed, 1.0..=150.0).text("mm/s"));
+                    ui.add(egui::Slider::new(speed, 1.0..=300.0).text("mm/s"));
                     ui.add(egui::Slider::new(blend, 0.0..=100.0).text("blend %"));
                     if ui.button("Teach target here").clicked() { teach = Some(to.point.clone()); }
                 }
                 Cmd::Circ { via, to, speed, blend } => {
                     target(ui, "Via", via, &points);
                     target(ui, "End", to, &points);
-                    ui.add(egui::Slider::new(speed, 1.0..=150.0).text("mm/s"));
+                    ui.add(egui::Slider::new(speed, 1.0..=300.0).text("mm/s"));
                     ui.add(egui::Slider::new(blend, 0.0..=100.0).text("blend %"));
                 }
                 Cmd::Gripper { angle } => { ui.add(egui::Slider::new(angle, 10.0..=73.0).text("° (10 open, 73 closed)")); }
@@ -800,11 +826,13 @@ impl eframe::App for App {
             ui.heading("Real arm");
             self.arm_panel(ui);
             ui.separator();
+            self.speed_setting(ui);
+            ui.separator();
             ui.heading("Jog");
             if self.pad_on { ui.colored_label(GREEN, "Controller ready"); } else { ui.colored_label(AMBER, format!("Xbox: {}", host::pad_hint())); }
             ui.collapsing("Controller buttons", |ui| for s in [
                 "LB: hold to move the real arm", "B: STOP", "A: run / pause", "X: save point", "Y: joint / Cartesian", "Left stick: base, shoulder (Y, X)",
-                "Right stick: wrist roll, elbow (roll, Z)", "D-pad up/down: wrist pitch", "RT / LT: close / open gripper",
+                "Right stick: wrist roll, elbow (roll, Z)", "D-pad up/down: wrist pitch", "D-pad left/right: jog speed", "RB: hold for fine jogging", "RT / LT: close / open gripper",
             ] { ui.small(s); });
             if let Some(j) = self.jog_panel(ui) { jog = Some(j); }
             ui.separator();

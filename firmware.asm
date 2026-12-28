@@ -1,8 +1,8 @@
 ; Braccio servo firmware, ATmega2560 @16 MHz. UART 9600 8N1. Timer3 = 0.5 us time base.
 ; Host packet: A5, power, 6 x u16 target (0.5 us ticks, little endian), xor.  power: 0 off, 1 soft, 2 full, 3 freeze
-; Reply:       5A, power, 6 x u16 current, xor.
-; Boots with servo power off. Joint limits and a speed cap of 8 ticks/20 ms (about 20 deg/s) are enforced here.
-; SRAM: 0x200 current, 0x20C target, 0x220 packet. r1=0 r20=rx index r21=power r22:23=frame start
+; Reply:       5A, power + 0x10, 6 x u16 current, xor.  0x10 marks this version: 24 ticks/20 ms instead of 8.
+; Boots with servo power off. Joint limits and a speed cap of 24 ticks/20 ms (about 58 deg/s) are enforced here.
+; SRAM: 0x200 current, 0x20C target, 0x220 packet, 0x230 reply. r1=0 r3=reply bytes left r20=rx index r21=power r22:23=frame start
  cli
  ldi r16,0x21
  out 0x3E,r16
@@ -55,6 +55,7 @@ init:
  sts 0x20B,r25
  sts 0x216,r24
  sts 0x217,r25
+ clr r3
  clr r20
  clr r21
 frame:
@@ -74,18 +75,18 @@ ramp:
  sub r26,r24
  sbc r27,r25
  brmi neg
- cpi r26,9
+ cpi r26,25
  cpc r27,r1
  brlo addit
- ldi r26,8
+ ldi r26,24
  ldi r27,0
  rjmp addit
 neg:
- cpi r26,0xF8
+ cpi r26,0xE8
  ldi r18,0xFF
  cpc r27,r18
  brge addit
- ldi r26,0xF8
+ ldi r26,0xE8
  ldi r27,0xFF
 addit:
  add r24,r26
@@ -111,6 +112,7 @@ rest:
  brlo rest
  rjmp frame
 rxpoll:
+ rcall txpoll
  lds r16,0xC0
  sbrs r16,7
  ret
@@ -218,29 +220,41 @@ fz:
  dec r19
  brne fz
 status:
- clr r19
- ldi r17,0x5A
- rcall tx
+; The reply is buffered and sent one byte per poll, so that it never holds up the 20 ms servo frame.
+ ldi r26,0x30
+ ldi r27,0x02
+ ldi r19,0x5A
+ st X+,r19
  mov r17,r21
- rcall tx
+ ori r17,0x10
+ eor r19,r17
+ st X+,r17
  ldi r28,0x00
  ldi r29,0x02
  ldi r18,12
 sl:
  ld r17,Y+
- rcall tx
+ eor r19,r17
+ st X+,r17
  dec r18
  brne sl
- mov r17,r19
- rcall tx
+ st X+,r19
+ ldi r16,15
+ mov r3,r16
  ret
-tx:
- eor r19,r17
-txw:
+txpoll:
+ tst r3
+ breq txend
  lds r16,0xC0
  sbrs r16,5
- rjmp txw
+ ret
+ ldi r26,0x3F
+ ldi r27,0x02
+ sub r26,r3
+ ld r17,X+
  sts 0xC6,r17
+ dec r3
+txend:
  ret
 limits:
  .dw 1088
