@@ -115,7 +115,7 @@ pub fn download(name: &str, text: &str) {
 pub fn open_file() {
     std::thread::spawn(|| {
         // An unreadable file is passed on too, so that the app reports it.
-        if let Some(p) = rfd::FileDialog::new().add_filter("Project", &["json"]).pick_file() { *lock(&FILE) = Some(std::fs::read_to_string(p).unwrap_or_default()); }
+        if let Some(p) = rfd::FileDialog::new().add_filter("Project or calibration", &["json"]).pick_file() { *lock(&FILE) = Some(std::fs::read_to_string(p).unwrap_or_default()); }
     });
 }
 /// Gives the window its icons from the program file, in the exact sizes for the screen it is on.

@@ -38,7 +38,7 @@ The word next to **STOP** shows what moves: **SIMULATION** is only the picture, 
 
 This program moves the arm between two points.
 
-1. Choose **File > New project**. It has one empty program, `Main`, and one point, `HOME`, with the arm upright. **New project** also resets the values under **Setup**, so save your project first if you have calibrated your arm.
+1. Choose **File > New project**. It has one empty program, `Main`, and one point, `HOME`, with the arm upright. **New project** keeps your [calibration](#calibrate-the-servos) and resets the other values under **Setup**.
 2. On the right under **Jog**, hold **+** and **−** to move the joints to about Base 120°, Shoulder 100°, Elbow 130°, Wrist pitch 130°.
 3. Press **Teach point**. The pose is saved as `P1`.
 4. Move only the base, to about 60°, and press **Teach point** again. This is `P2`.
@@ -718,7 +718,41 @@ The app knows only what you enter here. It does not see your real table.
 | Show reachable area | Marks the places the fingertips can reach at the current height and tilt |
 | Show tool path | Shows the yellow line |
 
-These values belong to the project. Demos keep them, **New project** resets them.
+Demos keep all these values. **New project** and **Open…** keep only the calibration, which is Offset, Reversed, Min and Max.
+
+### Calibrate the servos
+
+No two arms are put together exactly alike. The calibration finds out where each joint is really straight and how far it can move.
+
+The servos report neither their position nor their load. The app therefore cannot feel an end stop. You watch and listen, and the app measures.
+
+1. Read [Using the real arm](#11-using-the-real-arm) and go live. Without a live arm you can only practise.
+2. Open **Setup** and press **Calibrate…**. The window leads you through 17 steps, one at a time.
+3. If the arm is not upright, press **Move upright** and wait.
+4. Hold **−** or **+** as the step says. Use **Fine** for the last degrees.
+5. Press the green button to mark the place. The window confirms it and goes on to the next step.
+6. After the last step, check the new values and press **Save calibration**.
+7. Press **Move upright** once more. The arm should now stand exactly straight.
+
+| Joint | Straight | Lowest and Highest |
+|---|---|---|
+| Base | Seen from above, the arm faces exactly forward | Turned as far as it goes to each side. Watch the cables |
+| Shoulder | Seen from the side, the lower part of the arm is vertical | The whole arm leans over to each side. Keep 50 cm clear all around |
+| Elbow | Seen from the side, both parts of the arm are in one line | Bent to each side |
+| Wrist pitch | Seen from the side, the gripper is in line with the arm | Bent to each side |
+| Wrist roll | Seen from the front, the gripper is not twisted | Turned to each side |
+| Gripper | Not needed | Lowest is wide open, Highest is just closed |
+
+**Let go just before a joint touches something. If a servo buzzes or stops moving, move it back at once.** A blocked servo overheats, and the fuse on the shield may cut the power, which drops the arm.
+
+- The joint moves only while you hold the button, at 8°/s or at 2°/s with **Fine**. **Move upright** moves at 15°/s at most.
+- The search ends at the limits of the firmware: 15° to 165° for the shoulder, 10° to 73° for the gripper and 0° to 180° for the others. The window tells you when a joint is there. If the servo is quiet, mark that place.
+- The app stays 2° away from every other end you mark.
+- You need not do everything. **Skip** leaves a value as it is, **Finish…** goes straight to saving, and a click in the table opens any step.
+- After **STOP** your marks are still there when you go live and open the window again. Closing the app discards marks you have not saved.
+- Afterwards, check points you taught before. The real arm now stands a little differently there.
+
+The app remembers the calibration and uses it for every project. If you have never calibrated, a project you open brings its own. **Export** saves it as a file, for example as a backup or for another computer, and **Import…** loads it. **Reset** returns to the standard values.
 
 ## 11. Using the real arm
 
@@ -779,6 +813,9 @@ After a fault, press **Acknowledge** or simply **Run** again. The program then s
 | Message | What to do |
 |---|---|
 | … it needs the gripper from … to … | The demo or example does not fit the gripper limits or offset in **Setup**. Widen the range only if your gripper can really move that far |
+| … the offset is …, but at most 30° is possible | The horn sits too far round on the servo. Take the arm's power away, refit the horn, and calibrate again |
+| … the range from … to … must contain … | **Lowest** and **Highest** must lie on both sides of the upright pose. Mark them again |
+| Not marked: the joint is still near the start | Move the joint to its end first, then press the green button |
 | … is not reachable | The place is too near, too far or outside a joint limit. Change the position or the tilt |
 | path is … at 40 % | Both ends are fine, but the straight way is not. Use PTP, or a point in between |
 | path crosses a singularity | The line passes too close to the base axis. Use PTP or another tilt |
@@ -793,4 +830,5 @@ After a fault, press **Acknowledge** or simply **Run** again. The program then s
 | too many nested program calls | A program calls itself. Choose another one in **Call** |
 | still running after 20 minutes | **Check** found a loop that does not end, or that waits for an input |
 | Jog blocked | The arm is at a limit or too close to something. Move the other way |
+| Leave live mode before opening a file | Another project or calibration could move the arm. Press **Leave live mode** first |
 | Paused: the arm lags behind | The real arm cannot keep up. Lower the speed or the load |

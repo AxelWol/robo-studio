@@ -21,11 +21,11 @@ impl Traj {
         let (a, b) = (&self.pts[i], &self.pts[(i + 1).min(self.pts.len() - 1)]);
         std::array::from_fn(|k| a[k] + (b[k] - a[k]) * (f - i as f64))
     }
-    /// Slows the whole motion down until no joint exceeds its speed limit.
-    fn limit_speed(mut self, cfg: &RobotCfg) -> Self {
+    /// Slows the whole motion down until no joint exceeds this share of its speed limit.
+    fn limit_speed(mut self, cfg: &RobotCfg, share: f64) -> Self {
         let mut k: f64 = 1.0;
         for w in self.pts.windows(2) {
-            for j in 0..6 { k = k.max((w[1][j] - w[0][j]).abs() / self.dt / cfg.vmax[j]); }
+            for j in 0..6 { k = k.max((w[1][j] - w[0][j]).abs() / self.dt / (cfg.vmax[j] * share)); }
         }
         self.dt *= k;
         self
@@ -59,7 +59,8 @@ pub fn ptp(cfg: &RobotCfg, from: &Joints, to: &Joints, percent: f64) -> Result<T
         std::array::from_fn(|i| from[i] + (to[i] - from[i]) * u)
     }).collect();
     let ramp = if total > 0.0 { ta / total } else { 0.0 };
-    Ok(Traj { pts, dt: (total / n as f64).max(1e-3), ramp }.limit_speed(cfg))
+    // The profile of the slowest joint can be too fast for one with another acceleration.
+    Ok(Traj { pts, dt: (total / n as f64).max(1e-3), ramp }.limit_speed(cfg, k))
 }
 
 fn describe(e: IkError) -> &'static str {
@@ -84,7 +85,7 @@ fn cartesian(cfg: &RobotCfg, from: &Joints, tool: f64, len: f64, speed: f64, pat
         pts.push(q);
     }
     let ramp = if total > 0.0 { ta / total } else { 0.0 };
-    Ok(Traj { pts, dt: (total / n as f64).max(1e-3), ramp }.limit_speed(cfg))
+    Ok(Traj { pts, dt: (total / n as f64).max(1e-3), ramp }.limit_speed(cfg, 1.0))
 }
 
 pub fn lin(cfg: &RobotCfg, from: &Joints, to: &Pose, tool: f64, speed: f64) -> Result<Traj, String> {

@@ -8,6 +8,7 @@ mod view;
 
 use blocks::{Drag, Edit, Loc};
 use eframe::egui::{self, Align2, Color32, DragValue, FontId, Key, Rect, RichText, Sense, Stroke, Ui, vec2};
+use robot_core::calib::{AT_END, Calibration, Kind, MARGIN, Marks, STEPS, search_range};
 use robot_core::demo::{DEMOS, Demo};
 use robot_core::exec::{Controller, DryRun, INPUTS, Jog, State, dry_run};
 use robot_core::kin::*;
@@ -37,6 +38,38 @@ enum Mode { Slow, Auto }
 struct Sample { t: f64, q: Joints, arm: Option<Joints>, speed: f64 }
 struct PowerOn { matched: bool, since: Option<f64> }
 struct PowerOff { held: bool, since: Option<f64> }
+/// The open calibration window. `real`: it moves the real arm, not just the simulation.
+struct Calibrating {
+    page: CalPage,
+    /// The arm was upright since this step began, so its joint may be moved.
+    ready: bool,
+    fine: bool,
+    real: bool,
+    /// The last result, and whether it is a problem.
+    note: Option<(bool, String)>,
+}
+#[derive(PartialEq, Clone, Copy)]
+enum CalPage { Step(usize), Summary, Saved }
+/// What to do in each step of `STEPS`.
+const HOW: [&str; 17] = [
+    "Look from above. Turn the base until the arm faces exactly forward.",
+    "Hold − and let the base turn as far as it goes. Watch the cables.",
+    "Hold + and let the base turn the other way as far as it goes. Watch the cables.",
+    "Look from the side. Move the shoulder until the lower part of the arm stands vertical.",
+    "Hold − and let the whole arm lean over to one side. It needs a lot of space.",
+    "Hold + and let the whole arm lean over to the other side. It needs a lot of space.",
+    "Look from the side. Move the elbow until both parts of the arm are in one line.",
+    "Hold − and let the elbow bend to one side.",
+    "Hold + and let the elbow bend to the other side.",
+    "Look from the side. Move the wrist until the gripper is in line with the arm.",
+    "Hold − and let the wrist bend to one side.",
+    "Hold + and let the wrist bend to the other side.",
+    "Look at the gripper from the front. Turn it until it is not twisted, as in the 3D view.",
+    "Hold − and let the gripper turn to one side.",
+    "Hold + and let the gripper turn to the other side.",
+    "Hold − until the gripper is wide open.",
+    "Hold + until the fingers just touch. Do not let them squeeze.",
+];
 
 struct App {
     renderer: Option<Arc<view::Renderer>>,
@@ -67,6 +100,13 @@ struct App {
     last_send: f64,
     power_on: Option<PowerOn>,
     power_off: Option<PowerOff>,
+    calibrating: Option<Calibrating>,
+    /// Kept when the window closes, so that a stop does not cost the work done. The flag is `Calibrating::real`.
+    marks: (bool, Marks),
+    /// The calibration that `c.q` refers to.
+    calibration: Calibration,
+    /// Whether the calibration window was open in the last frame.
+    was_calibrating: bool,
     // Gamepad.
     pad_prev: [bool; 17],
     pad_on: bool,
@@ -103,11 +143,12 @@ impl App {
             renderer, c: Controller::new(&p), cam: Default::default(), left: Left::Program, bottom: Bottom::Joints, prog: 0, sel: None, sel_item: None,
             check: None, show_reach: false, show_trace: true, hist: VecDeque::new(), trace: VecDeque::new(), log, cart_jog: false, jog_speed: 0.5,
             port: "COM11".into(), mode: Mode::Slow, live: false, arm: None, arm_power: 0.0, arm_top: 1.0, was_connected: false, last_send: 0.0, power_on: None, power_off: None,
+            calibrating: None, marks: Default::default(), calibration: Calibration::of(&p.robot), was_calibrating: false,
             pad_prev: [false; 17], pad_on: false, pad_enable: false, seen: p.clone(), committed: p.clone(), changed: 0.0, undo: vec![], redo: vec![], last_time: 0.0, p,
         }
     }
 
-    fn locked(&self) -> bool { matches!(self.c.state, State::Running | State::Paused) }
+    fn locked(&self) -> bool { matches!(self.c.state, State::Running | State::Paused) || self.calibrating.is_some() }
     fn say(&mut self, bad: bool, s: impl Into<String>) { self.log.push((self.last_time, bad, s.into())); }
 
     fn replace(&mut self, p: Project) {
@@ -120,6 +161,49 @@ impl App {
         let q = self.c.q;
         self.c = Controller::new(&self.p);
         self.c.q = q;
+    }
+
+    /// Opens a new or loaded project. The calibration belongs to the arm, so it stays.
+    fn open_project(&mut self, mut p: Project) {
+        if Calibration::of(&self.p.robot).carry_over(&mut p.robot) { self.say(false, "Kept the calibration of your arm"); }
+        self.replace(p);
+    }
+
+    /// A file chosen under Open or Import: a project or a calibration.
+    fn load_file(&mut self, text: &str) {
+        if self.locked() { return self.say(true, "End the program or the calibration before opening a file"); }
+        if self.live { return self.say(true, "Leave live mode before opening a file"); }
+        if Calibration::is_file(text) {
+            match Calibration::load(text) {
+                Ok(c) => { c.apply(&mut self.p.robot); self.left = Left::Setup; self.say(false, "Calibration imported. Undo brings the old one back"); }
+                Err(e) => self.say(true, format!("Could not import the calibration: {e}")),
+            }
+            return;
+        }
+        match Project::load(text) { Ok(p) => self.open_project(p), Err(e) => self.say(true, format!("Could not open the file: {e}")) }
+    }
+
+    /// When the calibration changes, the same servo angles mean another pose. Taking that over keeps the arm still.
+    /// While calibrating, each straight position counts as soon as it is marked, so that collision checks fit the real arm.
+    fn follow_calibration(&mut self) {
+        let guided = self.calibrating.is_some();
+        let keep = self.live || guided || self.was_calibrating;
+        self.was_calibrating = guided;
+        let new = Calibration::of(&if guided { self.marks.1.frame(&self.p.robot) } else { self.p.robot.clone() });
+        if new == self.calibration { return; }
+        let old = self.frame();
+        self.calibration = new;
+        if keep {
+            self.c.abort();
+            self.c.q = self.frame().from_servo(&old.to_servo(&self.c.q));
+        }
+    }
+
+    /// The robot settings that `c.q` refers to.
+    fn frame(&self) -> RobotCfg {
+        let mut r = self.p.robot.clone();
+        self.calibration.apply(&mut r);
+        r
     }
 
     fn open_demo(&mut self, d: &Demo) {
@@ -141,6 +225,7 @@ impl App {
     }
 
     fn run(&mut self, step: bool) {
+        if self.calibrating.is_some() { return self.say(false, "Close the calibration first"); }
         if self.c.state == State::Fault { self.say(false, "Fault cleared"); self.c.abort(); }
         self.c.sync(&self.p);
         if self.c.state == State::Idle { self.trace.clear(); self.c.reset_cell(); }
@@ -181,7 +266,7 @@ impl App {
         let l = host::link();
         let connected = l[0] > 0.0;
         if connected && l[2] > 0.0 {
-            self.arm = Some(self.p.robot.from_servo(&std::array::from_fn(|i| l[7 + i])));
+            self.arm = Some(self.frame().from_servo(&std::array::from_fn(|i| l[7 + i])));
             self.arm_power = l[6];
             self.arm_top = l.get(13).copied().unwrap_or(1.0);
         }
@@ -226,11 +311,11 @@ impl App {
         if let Some(t0) = powering {
             if now - self.last_send > 0.2 {
                 self.last_send = now;
-                let s = self.p.robot.to_servo(&self.c.q);
+                let s = self.frame().to_servo(&self.c.q);
                 if now - t0 < 3.0 { host::send(1, &s); } else if self.arm_power == 2.0 { self.power_on = None; self.go_live(); } else { host::send(2, &s); }
             }
         } else if self.live {
-            if now - self.last_send > 0.012 { self.last_send = now; host::send(2, &self.p.robot.to_servo(&self.c.q)); }
+            if now - self.last_send > 0.012 { self.last_send = now; host::send(2, &self.frame().to_servo(&self.c.q)); }
         } else if now - self.last_send > 0.5 { self.last_send = now; host::state(); }
     }
 
@@ -252,6 +337,8 @@ impl App {
         let allowed = !self.live || self.pad_enable;
         if hit[1] { self.stop_all("controller B"); return None; }
         if released && self.live && self.c.state == State::Running { self.c.pause(); self.say(false, "Paused: LB released"); }
+        // The calibration moves one joint at a time, from its own window.
+        if self.calibrating.is_some() { return None; }
         if hit[3] { self.cart_jog = !self.cart_jog; }
         if hit[2] { self.teach(); }
         if hit[14] || hit[15] { self.jog_speed = (self.jog_speed + if hit[15] { 0.1 } else { -0.1 }).clamp(0.05, 1.0); }
@@ -309,8 +396,8 @@ impl App {
         ui.horizontal(|ui| {
             ui.menu_button("File", |ui| {
                 ui.add_enabled_ui(!self.locked(), |ui| {
-                    if ui.button("New project").clicked() { self.replace(Project::empty()); ui.close(); }
-                    if ui.button("Open…").clicked() { host::open_file(); ui.close(); }
+                    if ui.add_enabled(!self.live, egui::Button::new("New project")).clicked() { self.open_project(Project::empty()); ui.close(); }
+                    if ui.add_enabled(!self.live, egui::Button::new("Open…")).clicked() { host::open_file(); ui.close(); }
                     ui.menu_button("Demos", |ui| for (i, d) in DEMOS.iter().enumerate() {
                         if i == 0 || DEMOS[i - 1].group != d.group { if i > 0 { ui.separator(); } ui.weak(d.group); }
                         if ui.button(d.name).on_hover_text(d.about).clicked() { self.open_demo(d); ui.close(); }
@@ -324,11 +411,11 @@ impl App {
                 if ui.add_enabled(!self.redo.is_empty(), egui::Button::new("Redo")).clicked() { self.undo_redo(false); }
             });
             ui.separator();
-            let running = self.c.state == State::Running;
+            let running = self.c.state == State::Running || self.calibrating.is_some();
             let big = |t: &str, c: Color32| egui::Button::new(RichText::new(t).color(Color32::WHITE).strong()).fill(c).min_size(vec2(0.0, 28.0));
             let label = if self.c.state == State::Paused { "Continue" } else { "Run" };
             if ui.add_enabled(!running, big(label, Color32::from_rgb(34, 120, 70))).on_hover_text("F5").clicked() { self.run(false); }
-            if ui.add_enabled(running, big("Pause", Color32::from_rgb(130, 95, 25))).on_hover_text("F6").clicked() { self.c.pause(); }
+            if ui.add_enabled(self.c.state == State::Running, big("Pause", Color32::from_rgb(130, 95, 25))).on_hover_text("F6").clicked() { self.c.pause(); }
             if ui.add_enabled(!running, big("Step", Color32::from_rgb(52, 76, 116))).on_hover_text("F10: run one block").clicked() { self.run(true); }
             if ui.add_enabled(self.locked(), big("End", Color32::from_gray(75))).on_hover_text("Unload the program").clicked() { self.c.abort(); }
             if ui.add_enabled(!self.locked(), big("Check", Color32::from_rgb(52, 76, 116))).on_hover_text("Run the program virtually: reach, limits, collisions, cycle time").clicked() { self.check_program(); }
@@ -481,7 +568,7 @@ impl App {
                     }
                 });
             }
-        } else { ui.colored_label(AMBER, "Program loaded: end it to edit"); }
+        } else { ui.colored_label(AMBER, if self.calibrating.is_some() { "Calibration in progress" } else { "Program loaded: end it to edit" }); }
         ui.separator();
         egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
             let mut v = blocks::View {
@@ -500,7 +587,7 @@ impl App {
 
     fn points_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Teach current pose").clicked() { self.teach(); }
+            if ui.add_enabled(self.calibrating.is_none(), egui::Button::new("Teach current pose")).clicked() { self.teach(); }
             ui.small("Go uses 50 % speed");
         });
         let locked = self.locked();
@@ -595,11 +682,19 @@ impl App {
 
     fn setup_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| { ui.label("Project"); ui.text_edit_singleline(&mut self.p.name); });
-        if self.live { ui.colored_label(AMBER, "Leave live mode to change the robot setup: the arm would jump."); }
+        let locked = self.locked();
+        ui.heading("Servo calibration");
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!locked, egui::Button::new("Calibrate…")).on_hover_text("Step by step: where each joint is straight, and how far it can move").clicked() { self.start_calibration(); }
+            if ui.button("Export").on_hover_text("Save the calibration as a file").clicked() { host::download("braccio-calibration.json", &Calibration::of(&self.p.robot).save()); }
+            ui.add_enabled_ui(!locked && !self.live, |ui| {
+                if ui.button("Import…").clicked() { host::open_file(); }
+                if ui.button("Reset").on_hover_text("Back to the standard values. Undo brings yours back").clicked() { Calibration::default().apply(&mut self.p.robot); self.say(false, "Calibration reset to the standard values"); }
+            });
+        });
+        if self.live { ui.small("To type in values or import a file, leave live mode first."); }
         let r = &mut self.p.robot;
-        ui.add_enabled_ui(!self.live && !matches!(self.c.state, State::Running | State::Paused), |ui| {
-            ui.heading("Servo calibration");
-            ui.small("Set each joint to 90° in the view, then adjust the offset until the real joint is straight.");
+        ui.add_enabled_ui(!self.live && !locked, |ui| {
             egui::Grid::new("cal").striped(true).show(ui, |ui| {
                 for h in ["Joint", "Offset", "Reversed", "Min", "Max", "°/s", "°/s²"] { ui.strong(h); }
                 ui.end_row();
@@ -624,6 +719,165 @@ impl App {
         ui.checkbox(&mut self.show_trace, "Show tool path");
     }
 
+    fn start_calibration(&mut self) {
+        self.c.abort();
+        // Marks from practice say nothing about the real arm.
+        if self.marks.0 != self.live { self.marks = (self.live, Marks::default()); }
+        // After an interruption, go on at the first step that is still open.
+        let page = STEPS.iter().position(|s| self.marks.1.get(*s).is_none()).map_or(CalPage::Summary, CalPage::Step);
+        self.calibrating = Some(Calibrating { page, ready: false, fine: false, real: self.live, note: None });
+    }
+
+    /// The calibration window: one step at a time. Returns the jog it asks for.
+    fn calibrate_dialog(&mut self, ctx: &egui::Context) -> Option<Jog> {
+        let robot = &self.frame();
+        let cal = self.calibrating.as_mut()?;
+        if cal.real != self.live {
+            self.calibrating = None;
+            self.say(false, "Calibration closed, because the arm went live or left live mode. Your marks are kept until you start the other mode");
+            return None;
+        }
+        let old = &self.p.robot;
+        let marks = &mut self.marks.1;
+        let q = self.c.q;
+        let idle = self.c.state == State::Idle;
+        let still = idle && !self.c.moving();
+        let upright = marks.upright(robot);
+        let is_upright = (0..6).all(|k| (q[k] - upright[k]).abs() < 0.5);
+        if still && is_upright { cal.ready = true; }
+        let result = marks.result(old);
+        let (mut v, mut go, mut move_up, mut save, mut close) = (0.0, None, false, false, false);
+        let mut joint = 0;
+        let big = |t: &str, c: Color32| egui::Button::new(RichText::new(t).color(Color32::WHITE).strong()).fill(c).min_size(vec2(0.0, 32.0));
+        let (blue, green) = (Color32::from_rgb(40, 90, 150), Color32::from_rgb(34, 120, 70));
+        egui::Window::new("Calibrate the servos").collapsible(false).resizable(false).default_pos([6.0, 48.0]).show(ctx, |ui| {
+            ui.set_width(390.0);
+            if cal.real { ui.colored_label(AMBER, "Keep the area clear and one hand near the power plug."); }
+            else { ui.colored_label(AMBER, "Practice in the simulation. To calibrate your arm, go live first."); }
+            // Overview: every mark, and a way to jump to it.
+            if cal.page != CalPage::Saved {
+                egui::Grid::new("marks").num_columns(4).min_col_width(86.0).show(ui, |ui| {
+                    for h in ["", "Straight", "Lowest", "Highest"] { ui.weak(h); }
+                    ui.end_row();
+                    for k in 0..6 {
+                        let done = STEPS.iter().filter(|s| s.0 == k).all(|s| marks.get(*s).is_some());
+                        ui.label(RichText::new(NAMES[k]).color(if done { GREEN } else { Color32::from_gray(205) }));
+                        for kind in [Kind::Straight, Kind::Lowest, Kind::Highest] {
+                            let Some(n) = STEPS.iter().position(|s| *s == (k, kind)) else { ui.label(""); continue };
+                            let text = match marks.get(STEPS[n]) { Some(s) => RichText::new(format!("{s:.0}°")).color(GREEN), None => RichText::new("to do").color(Color32::from_gray(130)) };
+                            if ui.add_enabled(still, egui::Button::selectable(cal.page == CalPage::Step(n), text)).on_hover_text("Go to this step").clicked() { go = Some(CalPage::Step(n)); cal.note = None; }
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+            }
+            match cal.page {
+                CalPage::Step(n) => {
+                    let (i, kind) = STEPS[n];
+                    joint = i;
+                    let what = match (i, kind) { (5, Kind::Lowest) => "open", (5, _) => "closed", (_, Kind::Straight) => "straight", (_, Kind::Lowest) => "lowest", _ => "highest" };
+                    ui.weak(format!("Step {} of {}, joint {} of 6", n + 1, STEPS.len(), i + 1));
+                    ui.heading(format!("{}: {what}", NAMES[i]));
+                    if let Some((bad, s)) = &cal.note { ui.colored_label(if *bad { RED } else { GREEN }, s); }
+                    if !cal.ready {
+                        ui.label("First bring the arm back upright. It moves slowly, all joints together.");
+                        if still {
+                            ui.horizontal(|ui| {
+                                move_up = ui.add(big("Move upright", blue)).clicked();
+                                if ui.button("Stay here").on_hover_text("Go on from the current pose, for example if something is in the way").clicked() { cal.ready = true; }
+                            });
+                        } else { ui.colored_label(AMBER, if self.c.state == State::Running { "Moving… Esc stops the arm." } else { "The arm stopped on its way. Press End or Acknowledge at the top, then try again." }); }
+                    } else {
+                        ui.label(HOW[n]);
+                        ui.horizontal(|ui| {
+                            let b = |t, on| { let b = egui::Button::new(RichText::new(t).size(20.0)).min_size(vec2(70.0, 36.0)).sense(Sense::click_and_drag()); if on { b.fill(blue) } else { b } };
+                            ui.add_enabled_ui(idle, |ui| {
+                                if ui.add(b("−", kind != Kind::Highest)).is_pointer_button_down_on() { v = -1.0; }
+                                if ui.add(b("+", kind != Kind::Lowest)).is_pointer_button_down_on() { v = 1.0; }
+                            });
+                            ui.selectable_value(&mut cal.fine, false, "Slow");
+                            ui.selectable_value(&mut cal.fine, true, "Fine");
+                            ui.monospace(format!("{:.1}°", robot.to_servo(&q)[i]));
+                        });
+                        let wide = search_range(robot);
+                        let at_end = match kind { Kind::Straight => false, Kind::Lowest => q[i] < wide.lo[i] + AT_END, Kind::Highest => q[i] > wide.hi[i] - AT_END };
+                        if at_end { ui.colored_label(GREEN, "This is the end of the allowed range. If the servo is quiet, mark it."); }
+                        else if kind != Kind::Straight { ui.colored_label(AMBER, "Let go just before the joint touches something. If it buzzes, move back at once: a blocked servo overheats."); }
+                        if ui.add_enabled(still, big(&format!("{} is {what} here: mark it", NAMES[i]), green)).clicked() {
+                            cal.note = Some(match marks.mark(STEPS[n], robot, &q) {
+                                Err(e) => (true, e),
+                                Ok(()) => {
+                                    go = Some(if n + 1 < STEPS.len() { CalPage::Step(n + 1) } else { CalPage::Summary });
+                                    (false, format!("Marked: {} {what} at {:.0}°", NAMES[i], robot.to_servo(&q)[i]))
+                                }
+                            });
+                        }
+                    }
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.add_enabled_ui(still, |ui| {
+                            if ui.add_enabled(n > 0, egui::Button::new("Back")).clicked() { go = Some(CalPage::Step(n - 1)); cal.note = None; }
+                            if ui.button("Skip").on_hover_text("Leave this value as it is").clicked() { go = Some(if n + 1 < STEPS.len() { CalPage::Step(n + 1) } else { CalPage::Summary }); cal.note = None; }
+                            if ui.button("Finish…").on_hover_text("Check and save what you have marked so far").clicked() { go = Some(CalPage::Summary); cal.note = None; }
+                        });
+                        close = ui.button("Close").on_hover_text("Your marks are kept until you close the app").clicked();
+                    });
+                }
+                CalPage::Summary => {
+                    ui.heading("Check and save");
+                    match &result {
+                        Err(e) => { ui.colored_label(RED, e); }
+                        Ok(_) if marks.is_empty() => { ui.label("Nothing is marked yet. Choose a step in the table above."); }
+                        Ok(r) => {
+                            egui::Grid::new("result").striped(true).num_columns(4).min_col_width(86.0).show(ui, |ui| {
+                                for h in ["New values", "Offset", "Min", "Max"] { ui.strong(h); }
+                                ui.end_row();
+                                for k in 0..6 {
+                                    ui.label(NAMES[k]);
+                                    for (new, old, d) in [(r.servo_offset[k], old.servo_offset[k], 1), (r.lo[k], old.lo[k], 0), (r.hi[k], old.hi[k], 0)] {
+                                        let changed = (new - old).abs() > 0.04;
+                                        ui.label(RichText::new(format!("{new:.d$}°")).color(if changed { GREEN } else { Color32::from_gray(140) }));
+                                    }
+                                    ui.end_row();
+                                }
+                            });
+                            ui.small(format!("Green values are new. The app keeps {MARGIN:.0}° away from the ends you marked. Steps you skipped change nothing."));
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        save = ui.add_enabled(cal.real && still && !marks.is_empty() && result.is_ok(), big("Save calibration", green)).on_disabled_hover_text("Needs a live arm that stands still, and at least one mark").clicked();
+                        if ui.add_enabled(!marks.is_empty(), egui::Button::new("Start over")).on_hover_text("Delete all marks").clicked() { *marks = Marks::default(); go = Some(CalPage::Step(0)); }
+                        close = ui.button("Close").clicked();
+                    });
+                }
+                CalPage::Saved => {
+                    ui.heading("Calibration saved");
+                    ui.label("Now check it: press Move upright. The arm should stand exactly straight.");
+                    ui.label("If you taught points before, check them too. The real arm now stands a little differently there.");
+                    ui.horizontal(|ui| {
+                        move_up = ui.add_enabled(still, big("Move upright", blue)).clicked();
+                        if ui.button("Export").on_hover_text("Save the calibration as a file").clicked() { host::download("braccio-calibration.json", &Calibration::of(old).save()); }
+                        close = ui.button("Close").clicked();
+                    });
+                }
+            }
+        });
+        if let Some(p) = go { (cal.page, cal.ready, cal.fine) = (p, false, false); }
+        let speed: f64 = if cal.fine { 2.0 } else { 8.0 };
+        if move_up {
+            let top = self.p.robot.vmax.iter().copied().fold(1.0, f64::max);
+            self.c.go_to(&upright, 1500.0 / top);
+        }
+        if save && let Ok(r) = result {
+            cal.page = CalPage::Saved;
+            self.p.robot = r;
+            self.marks.1 = Marks::default();
+            self.say(false, "Calibration saved");
+        }
+        if close { self.calibrating = None; }
+        (v != 0.0).then(|| Jog::Joint(std::array::from_fn(|k| if k == joint { v * speed.min(self.p.robot.vmax[k]) } else { 0.0 })))
+    }
     fn inspector(&mut self, ui: &mut Ui) {
         let Some(id) = self.sel else { ui.weak("Select a block to edit it"); return };
         let (points, programs, frames, tools): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = (
@@ -706,7 +960,7 @@ impl App {
         let mut v = [0.0; 6];
         let names = if self.cart_jog { ["X", "Y", "Z", "Tilt", "Roll", "Gripper"] } else { NAMES };
         let vals = if self.cart_jog { [pose.x, pose.y, pose.z, pose.pitch, pose.roll, self.c.q[5]] } else { self.c.q };
-        ui.add_enabled_ui(self.c.state == State::Idle, |ui| egui::Grid::new("jog").num_columns(4).show(ui, |ui| {
+        ui.add_enabled_ui(self.c.state == State::Idle && self.calibrating.is_none(), |ui| egui::Grid::new("jog").num_columns(4).show(ui, |ui| {
             for i in 0..6 {
                 ui.label(names[i]);
                 let b = |t| egui::Button::new(t).min_size(vec2(38.0, 24.0)).sense(Sense::click_and_drag());
@@ -717,7 +971,7 @@ impl App {
             }
         }));
         ui.horizontal(|ui| {
-            if ui.button("Teach point").clicked() { self.teach(); }
+            if ui.add_enabled(self.calibrating.is_none(), egui::Button::new("Teach point")).clicked() { self.teach(); }
             if ui.add_enabled(!self.locked(), egui::Button::new("Home")).clicked() { self.c.go_to(&HOME, 50.0); }
         });
         v.iter().any(|x| *x != 0.0).then(|| self.jog(v))
@@ -758,7 +1012,7 @@ impl App {
             for (b, n) in [(Bottom::Joints, "Joint angles"), (Bottom::Speed, "Tool speed"), (Bottom::Io, "Signals and variables"), (Bottom::Log, "Log"), (Bottom::Code, "Listing")] { ui.selectable_value(&mut self.bottom, b, n); }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(c) = self.c.last_cycle { ui.small(format!("Last cycle {c:.1} s")); }
-                if self.locked() { ui.small(format!("Cycle {:.1} s", self.c.cycle)); }
+                if matches!(self.c.state, State::Running | State::Paused) { ui.small(format!("Cycle {:.1} s", self.c.cycle)); }
                 if self.was_connected { ui.small(format!("Arm link {:.0} ms", host::link()[5])); }
                 if let Some((_, bad, s)) = self.log.last() { ui.label(RichText::new(s).small().color(if *bad { RED } else { Color32::from_gray(170) })); }
             });
@@ -881,9 +1135,7 @@ impl eframe::App for App {
         let now = ctx.input(|i| i.time);
         let dt = (now - self.last_time).clamp(0.0, 0.1);
         self.last_time = now;
-        if let Some(f) = host::take_file() {
-            match Project::load(&f) { Ok(p) if !self.locked() => self.replace(p), Ok(_) => self.say(true, "End the program before opening a project"), Err(e) => self.say(true, format!("Could not open the file: {e}")) }
-        }
+        if let Some(f) = host::take_file() { self.load_file(&f); }
         self.keys(&ctx);
         let mut jog = self.gamepad();
         egui::Panel::top("bar").show(ui, |ui| { ui.add_space(4.0); self.toolbar(ui); ui.add_space(4.0); });
@@ -913,12 +1165,19 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.view3d(ui));
         self.power_dialog(&ctx, now);
         self.power_off_dialog(&ctx, now);
+        if self.calibrating.is_some() { jog = self.calibrate_dialog(&ctx); }
 
         // Simulation step, in slices so that collision checks stay fine-grained.
-        self.c.sync(&self.p);
+        self.follow_calibration();
+        if self.calibrating.is_some() {
+            // Only the controller sees the widened limits, so they are never saved.
+            self.c.sync(&Project { robot: search_range(&self.frame()), items: vec![], ..self.p.clone() });
+        } else { self.c.sync(&self.p); }
         if self.power_on.as_ref().is_some_and(|p| p.since.is_some()) { jog = None; }
         let chosen = self.c.speed_override;
-        if self.live && self.mode == Mode::Slow { self.c.speed_override = chosen.min(SLOW * self.slow()); }
+        // The calibration has its own low speeds.
+        if self.calibrating.is_some() { self.c.speed_override = 1.0; }
+        else if self.live && self.mode == Mode::Slow { self.c.speed_override = chosen.min(SLOW * self.slow()); }
         let before = self.c.pose();
         let n = (dt / self.p.robot.step()).ceil().max(1.0) as usize;
         for _ in 0..n { self.c.tick(dt / n as f64, jog); }
