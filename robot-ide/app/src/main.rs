@@ -8,7 +8,7 @@ mod view;
 
 use blocks::{Drag, Edit, Loc};
 use eframe::egui::{self, Align2, Color32, DragValue, FontId, Key, Rect, RichText, Sense, Stroke, Ui, vec2};
-use robot_core::calib::{Calibration, Kind, MARGIN, Marks, STEPS, search_range};
+use robot_core::calib::{AT_END, Calibration, Kind, MARGIN, Marks, STEPS, search_range};
 use robot_core::demo::{DEMOS, Demo};
 use robot_core::exec::{Controller, DryRun, INPUTS, Jog, State, dry_run};
 use robot_core::kin::*;
@@ -105,6 +105,8 @@ struct App {
     marks: (bool, Marks),
     /// The calibration that `c.q` refers to.
     calibration: Calibration,
+    /// Whether the calibration window was open in the last frame.
+    was_calibrating: bool,
     // Gamepad.
     pad_prev: [bool; 17],
     pad_on: bool,
@@ -141,7 +143,7 @@ impl App {
             renderer, c: Controller::new(&p), cam: Default::default(), left: Left::Program, bottom: Bottom::Joints, prog: 0, sel: None, sel_item: None,
             check: None, show_reach: false, show_trace: true, hist: VecDeque::new(), trace: VecDeque::new(), log, cart_jog: false, jog_speed: 0.5,
             port: "COM11".into(), mode: Mode::Slow, live: false, arm: None, arm_power: 0.0, arm_top: 1.0, was_connected: false, last_send: 0.0, power_on: None, power_off: None,
-            calibrating: None, marks: Default::default(), calibration: Calibration::of(&p.robot),
+            calibrating: None, marks: Default::default(), calibration: Calibration::of(&p.robot), was_calibrating: false,
             pad_prev: [false; 17], pad_on: false, pad_enable: false, seen: p.clone(), committed: p.clone(), changed: 0.0, undo: vec![], redo: vec![], last_time: 0.0, p,
         }
     }
@@ -182,15 +184,26 @@ impl App {
     }
 
     /// When the calibration changes, the same servo angles mean another pose. Taking that over keeps the arm still.
+    /// While calibrating, each straight position counts as soon as it is marked, so that collision checks fit the real arm.
     fn follow_calibration(&mut self) {
-        let new = Calibration::of(&self.p.robot);
+        let guided = self.calibrating.is_some();
+        let keep = self.live || guided || self.was_calibrating;
+        self.was_calibrating = guided;
+        let new = Calibration::of(&if guided { self.marks.1.frame(&self.p.robot) } else { self.p.robot.clone() });
         if new == self.calibration { return; }
-        let mut old = self.p.robot.clone();
-        std::mem::replace(&mut self.calibration, new).apply(&mut old);
-        if self.live {
+        let old = self.frame();
+        self.calibration = new;
+        if keep {
             self.c.abort();
-            self.c.q = self.p.robot.from_servo(&old.to_servo(&self.c.q));
+            self.c.q = self.frame().from_servo(&old.to_servo(&self.c.q));
         }
+    }
+
+    /// The robot settings that `c.q` refers to.
+    fn frame(&self) -> RobotCfg {
+        let mut r = self.p.robot.clone();
+        self.calibration.apply(&mut r);
+        r
     }
 
     fn open_demo(&mut self, d: &Demo) {
@@ -253,7 +266,7 @@ impl App {
         let l = host::link();
         let connected = l[0] > 0.0;
         if connected && l[2] > 0.0 {
-            self.arm = Some(self.p.robot.from_servo(&std::array::from_fn(|i| l[7 + i])));
+            self.arm = Some(self.frame().from_servo(&std::array::from_fn(|i| l[7 + i])));
             self.arm_power = l[6];
             self.arm_top = l.get(13).copied().unwrap_or(1.0);
         }
@@ -298,11 +311,11 @@ impl App {
         if let Some(t0) = powering {
             if now - self.last_send > 0.2 {
                 self.last_send = now;
-                let s = self.p.robot.to_servo(&self.c.q);
+                let s = self.frame().to_servo(&self.c.q);
                 if now - t0 < 3.0 { host::send(1, &s); } else if self.arm_power == 2.0 { self.power_on = None; self.go_live(); } else { host::send(2, &s); }
             }
         } else if self.live {
-            if now - self.last_send > 0.012 { self.last_send = now; host::send(2, &self.p.robot.to_servo(&self.c.q)); }
+            if now - self.last_send > 0.012 { self.last_send = now; host::send(2, &self.frame().to_servo(&self.c.q)); }
         } else if now - self.last_send > 0.5 { self.last_send = now; host::state(); }
     }
 
@@ -574,7 +587,7 @@ impl App {
 
     fn points_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            if ui.button("Teach current pose").clicked() { self.teach(); }
+            if ui.add_enabled(self.calibrating.is_none(), egui::Button::new("Teach current pose")).clicked() { self.teach(); }
             ui.small("Go uses 50 % speed");
         });
         let locked = self.locked();
@@ -717,13 +730,14 @@ impl App {
 
     /// The calibration window: one step at a time. Returns the jog it asks for.
     fn calibrate_dialog(&mut self, ctx: &egui::Context) -> Option<Jog> {
+        let robot = &self.frame();
         let cal = self.calibrating.as_mut()?;
         if cal.real != self.live {
             self.calibrating = None;
             self.say(false, "Calibration closed, because the arm went live or left live mode. Your marks are kept until you start the other mode");
             return None;
         }
-        let robot = &self.p.robot;
+        let old = &self.p.robot;
         let marks = &mut self.marks.1;
         let q = self.c.q;
         let idle = self.c.state == State::Idle;
@@ -731,7 +745,7 @@ impl App {
         let upright = marks.upright(robot);
         let is_upright = (0..6).all(|k| (q[k] - upright[k]).abs() < 0.5);
         if still && is_upright { cal.ready = true; }
-        let result = marks.result(robot);
+        let result = marks.result(old);
         let (mut v, mut go, mut move_up, mut save, mut close) = (0.0, None, false, false, false);
         let mut joint = 0;
         let big = |t: &str, c: Color32| egui::Button::new(RichText::new(t).color(Color32::WHITE).strong()).fill(c).min_size(vec2(0.0, 32.0));
@@ -787,7 +801,7 @@ impl App {
                             ui.monospace(format!("{:.1}°", robot.to_servo(&q)[i]));
                         });
                         let wide = search_range(robot);
-                        let at_end = match kind { Kind::Straight => false, Kind::Lowest => q[i] < wide.lo[i] + 0.5, Kind::Highest => q[i] > wide.hi[i] - 0.5 };
+                        let at_end = match kind { Kind::Straight => false, Kind::Lowest => q[i] < wide.lo[i] + AT_END, Kind::Highest => q[i] > wide.hi[i] - AT_END };
                         if at_end { ui.colored_label(GREEN, "This is the end of the allowed range. If the servo is quiet, mark it."); }
                         else if kind != Kind::Straight { ui.colored_label(AMBER, "Let go just before the joint touches something. If it buzzes, move back at once: a blocked servo overheats."); }
                         if ui.add_enabled(still, big(&format!("{} is {what} here: mark it", NAMES[i]), green)).clicked() {
@@ -821,7 +835,7 @@ impl App {
                                 ui.end_row();
                                 for k in 0..6 {
                                     ui.label(NAMES[k]);
-                                    for (new, old, d) in [(r.servo_offset[k], robot.servo_offset[k], 1), (r.lo[k], robot.lo[k], 0), (r.hi[k], robot.hi[k], 0)] {
+                                    for (new, old, d) in [(r.servo_offset[k], old.servo_offset[k], 1), (r.lo[k], old.lo[k], 0), (r.hi[k], old.hi[k], 0)] {
                                         let changed = (new - old).abs() > 0.04;
                                         ui.label(RichText::new(format!("{new:.d$}°")).color(if changed { GREEN } else { Color32::from_gray(140) }));
                                     }
@@ -843,7 +857,7 @@ impl App {
                     ui.label("If you taught points before, check them too. The real arm now stands a little differently there.");
                     ui.horizontal(|ui| {
                         move_up = ui.add_enabled(still, big("Move upright", blue)).clicked();
-                        if ui.button("Export").on_hover_text("Save the calibration as a file").clicked() { host::download("braccio-calibration.json", &Calibration::of(robot).save()); }
+                        if ui.button("Export").on_hover_text("Save the calibration as a file").clicked() { host::download("braccio-calibration.json", &Calibration::of(old).save()); }
                         close = ui.button("Close").clicked();
                     });
                 }
@@ -957,7 +971,7 @@ impl App {
             }
         }));
         ui.horizontal(|ui| {
-            if ui.button("Teach point").clicked() { self.teach(); }
+            if ui.add_enabled(self.calibrating.is_none(), egui::Button::new("Teach point")).clicked() { self.teach(); }
             if ui.add_enabled(!self.locked(), egui::Button::new("Home")).clicked() { self.c.go_to(&HOME, 50.0); }
         });
         v.iter().any(|x| *x != 0.0).then(|| self.jog(v))
@@ -1157,7 +1171,7 @@ impl eframe::App for App {
         self.follow_calibration();
         if self.calibrating.is_some() {
             // Only the controller sees the widened limits, so they are never saved.
-            self.c.sync(&Project { robot: search_range(&self.p.robot), items: vec![], ..self.p.clone() });
+            self.c.sync(&Project { robot: search_range(&self.frame()), items: vec![], ..self.p.clone() });
         } else { self.c.sync(&self.p); }
         if self.power_on.as_ref().is_some_and(|p| p.since.is_some()) { jog = None; }
         let chosen = self.c.speed_override;
