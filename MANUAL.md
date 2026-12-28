@@ -747,6 +747,7 @@ The servos report neither their position nor their load. The app therefore canno
 
 - The joint moves only while you hold the button, at 8°/s or at 2°/s with **Fine**. **Move upright** moves at 15°/s at most.
 - The search ends at the limits of the firmware: 15° to 165° for the shoulder, 10° to 73° for the gripper and 0° to 180° for the others. The window tells you when a joint is there. If the servo is quiet, mark that place.
+- Obstacles from the **Cell** tab and the table still stop the arm. Remove obstacles that are not really there.
 - The app stays 2° away from every other end you mark.
 - You need not do everything. **Skip** leaves a value as it is, **Finish…** goes straight to saving, and a click in the table opens any step.
 - After **STOP** your marks are still there when you go live and open the window again. Closing the app discards marks you have not saved.
