@@ -733,3 +733,33 @@ fn only_the_very_end_of_the_firmware_range_needs_no_margin() {
     let lo = |s: f64| Marks { low: [None, Some(s), None, None, None, None], ..Default::default() }.result(&r).unwrap().lo[1];
     assert_eq!((lo(15.0), lo(15.4)), (15.0, 18.0));
 }
+
+/// Marking only Straight must not cost any range, and the shifted limits must survive every file.
+#[test]
+fn skipped_ends_stay_where_they_really_are() {
+    for (reversed, straight) in [(false, 95.0), (false, 85.0), (true, 95.0), (true, 85.0)] {
+        let old = RobotCfg { servo_reversed: [reversed; 6], ..Default::default() };
+        let r = Marks { straight: [None, Some(straight), None, None, None, None], ..Default::default() }.result(&old).unwrap();
+        let ends = |r: &RobotCfg| { let mut e = [r.to_servo(&r.lo)[1], r.to_servo(&r.hi)[1]]; e.sort_by(f64::total_cmp); e };
+        assert!((ends(&r)[0] - 15.0).abs() < 1e-9 && (ends(&r)[1] - 165.0).abs() < 1e-9, "{reversed} {straight} {r:?}");
+        let mut p = Project::empty();
+        p.robot = r.clone();
+        assert_eq!(Project::load(&p.save()).unwrap().robot, r);
+        assert_eq!(Calibration::load(&Calibration::of(&r).save()).unwrap(), Calibration::of(&r));
+    }
+}
+
+/// With a shifted gripper the firmware's range may end less than 10° from the start.
+#[test]
+fn an_end_of_the_firmware_range_close_to_the_start_can_be_marked() {
+    for (offset, step, end) in [(20.0, (5, Kind::Highest), 53.0), (-30.0, (5, Kind::Lowest), 40.0)] {
+        let r = RobotCfg { servo_offset: [0.0, 0.0, 0.0, 0.0, 0.0, offset], ..Default::default() };
+        let mut q = HOME;
+        q[5] = (HOME[5] + end) / 2.0;
+        assert!(Marks::default().mark(step, &r, &q).is_err());
+        q[5] = end;
+        let mut m = Marks::default();
+        m.mark(step, &r, &q).unwrap();
+        m.result(&r).unwrap();
+    }
+}
