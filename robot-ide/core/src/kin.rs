@@ -31,6 +31,9 @@ pub struct RobotCfg {
     /// Whether a calibration was saved or imported. Its values may well equal the standard ones.
     #[serde(default)]
     pub calibrated: bool,
+    /// Whether the calibration came with an opened project, so it need not fit this arm.
+    #[serde(default)]
+    pub borrowed: bool,
 }
 
 impl Default for RobotCfg {
@@ -45,6 +48,7 @@ impl Default for RobotCfg {
             servo_reversed: [false; 6],
             table_clearance: 15.0,
             calibrated: false,
+            borrowed: false,
         }
     }
 }
@@ -119,8 +123,13 @@ impl RobotCfg {
 
     /// How far a joint is outside its own or its servo's range; negative inside.
     pub fn excess(&self, q: &Joints, i: usize) -> f64 {
+        self.excesses(q, i).into_iter().fold(f64::MIN, f64::max)
+    }
+
+    /// The same for each limit on its own: lowest and highest angle of the joint, then of its servo.
+    pub fn excesses(&self, q: &Joints, i: usize) -> [f64; 4] {
         let s = self.to_servo(q)[i];
-        (self.lo[i] - q[i]).max(q[i] - self.hi[i]).max(SERVO_LO[i] - s).max(s - SERVO_HI[i])
+        [self.lo[i] - q[i], q[i] - self.hi[i], SERVO_LO[i] - s, s - SERVO_HI[i]]
     }
 
     /// Closed-form inverse kinematics; returns the solution nearest to `seed`.

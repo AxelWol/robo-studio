@@ -598,7 +598,7 @@ fn calibration_files_round_trip_and_reject_nonsense() {
     // The arm's calibration follows into other projects, but an uncalibrated app keeps the project's own.
     let mut p = Project::empty();
     assert!(c.carry_over(&mut p.robot) && Calibration::of(&p.robot) == c && !c.carry_over(&mut p.robot));
-    assert!(!Calibration::default().carry_over(&mut p.robot) && Calibration::of(&p.robot) == c);
+    assert!(!Calibration::default().carry_over(&mut p.robot) && p.robot.servo_offset == c.servo_offset && p.robot.borrowed);
     assert_eq!(Project::load(&p.save()).unwrap().robot, p.robot);
 }
 
@@ -815,4 +815,33 @@ fn the_log_names_the_obstacle_that_blocks_now() {
         hold(&mut c, 0, v);
         assert!(c.log.iter().any(|l| l.1.contains(name)), "{name} {:?} {:?}", c.q, c.log);
     }
+}
+
+#[test]
+fn moving_back_into_one_limit_does_not_cross_another() {
+    let mut p = Project::empty();
+    p.robot.servo_offset[4] = 30.0;
+    (p.robot.lo[4], p.robot.hi[4]) = (160.0, 180.0);
+    let mut c = Controller::new(&p);
+    c.q[4] = 140.0;
+    hold(&mut c, 4, 8.0);
+    let servo = p.robot.to_servo(&c.q)[4];
+    assert!(servo > 179.0 && servo <= 180.001, "{servo}");
+}
+
+/// A calibration that came with a project is not this arm's, also after a restart.
+#[test]
+fn a_projects_calibration_is_not_taken_for_this_arms() {
+    use robot_core::calib::Calibration;
+    let with = |o: f64| { let mut p = Project::empty(); p.robot.servo_offset[1] = o; p };
+    let open = |now: &Project, mut p: Project| { let changed = Calibration::of(&now.robot).carry_over(&mut p.robot); (Project::load(&p.save()).unwrap(), changed) };
+    let (a, changed) = open(&Project::empty(), with(7.0));
+    assert!(!changed && a.robot.servo_offset[1] == 7.0 && a.robot.borrowed);
+    let (b, changed) = open(&a, with(3.0));
+    assert!(!changed && b.robot.servo_offset[1] == 3.0);
+    let (none, _) = open(&a, Project::empty());
+    assert!(none.robot.servo_offset[1] == 0.0 && !none.robot.borrowed);
+    // This arm's own calibration still goes along, even into a project that was borrowed elsewhere.
+    let (own, changed) = open(&with(5.0), a);
+    assert!(changed && own.robot.servo_offset[1] == 5.0 && !own.robot.borrowed);
 }
