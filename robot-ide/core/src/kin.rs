@@ -6,8 +6,12 @@ pub const NAMES: [&str; 6] = ["Base", "Shoulder", "Elbow", "Wrist pitch", "Wrist
 /// Pulse limits enforced by the firmware, in servo degrees.
 pub const SERVO_LO: Joints = [0.0, 15.0, 0.0, 0.0, 0.0, 10.0];
 pub const SERVO_HI: Joints = [180.0, 165.0, 180.0, 180.0, 180.0, 73.0];
-/// The firmware moves at most 8 ticks per 20 ms, about 19.4 deg/s.
-pub const FIRMWARE_VMAX: f64 = 19.0;
+/// The firmware moves at most 24 ticks per 20 ms, about 58 deg/s.
+pub const FIRMWARE_VMAX: f64 = 57.0;
+/// Joint speed and acceleration at speed factor 1. The first firmware allows no more than this.
+pub const BASE_VMAX: f64 = 18.0;
+pub const BASE_ACC: f64 = 60.0;
+pub const MAX_FACTOR: f64 = 3.0;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RobotCfg {
@@ -28,12 +32,22 @@ impl Default for RobotCfg {
             links: [71.5, 125.0, 125.0, 192.0],
             lo: SERVO_LO,
             hi: SERVO_HI,
-            vmax: [18.0; 6],
-            acc: [60.0; 6],
+            vmax: [BASE_VMAX; 6],
+            acc: [BASE_ACC; 6],
             servo_offset: [0.0; 6],
             servo_reversed: [false; 6],
             table_clearance: 15.0,
         }
+    }
+}
+
+impl RobotCfg {
+    /// How many times the base speed the slowest joint may do.
+    pub fn speed_factor(&self) -> f64 { self.vmax.iter().fold(f64::MAX, |a, v| a.min(*v)) / BASE_VMAX }
+    pub fn set_speed_factor(&mut self, f: f64) {
+        let f = f.clamp(0.1, MAX_FACTOR);
+        self.vmax = [BASE_VMAX * f; 6];
+        self.acc = [BASE_ACC * f; 6];
     }
 }
 

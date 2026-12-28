@@ -1,7 +1,9 @@
-//! Robot model, motion planning and program execution. No UI and no I/O in this crate.
+//! Robot model, motion planning, program execution and the arm protocol. No UI and no device access in this crate.
 pub mod exec;
 pub mod expr;
 pub mod kin;
+pub mod link;
+pub mod pad;
 pub mod plan;
 pub mod program;
 pub mod world;
