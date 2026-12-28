@@ -144,6 +144,7 @@ impl Project {
         let mut p: Self = serde_json::from_str(s).map_err(|e| format!("not a valid project file: {e}"))?;
         if p.version != 1 { return Err(format!("project version {} is not supported", p.version)); }
         if p.programs.is_empty() { return Err("the project has no program".into()); }
+        if p.robot.servo_offset.iter().any(|o| o.abs() > crate::calib::MAX_OFFSET) { return Err("implausible servo offset".into()); }
         let (lo, hi) = p.robot.widest();
         let r = &mut p.robot;
         if r.links.iter().any(|l| !(10.0..=500.0).contains(l)) { return Err("implausible robot dimensions".into()); }
