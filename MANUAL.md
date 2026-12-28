@@ -740,6 +740,8 @@ You need the [firmware](README.md#installing-the-firmware) on the board.
 
 The arm has no position sensors. The app shows the angles it has sent, not where the arm really is.
 
+All demos and examples have been run on a real arm. Yours may differ in calibration, load and surroundings, so still check each program yourself.
+
 **Before you run an example on the real arm:**
 
 - Clear the space the arm moves through. The 3D view shows the path.
