@@ -8,7 +8,8 @@ mod view;
 
 use blocks::{Drag, Edit, Loc};
 use eframe::egui::{self, Align2, Color32, DragValue, FontId, Key, Rect, RichText, Sense, Stroke, Ui, vec2};
-use robot_core::exec::{Controller, DryRun, Jog, State, dry_run};
+use robot_core::demo::{DEMOS, Demo};
+use robot_core::exec::{Controller, DryRun, INPUTS, Jog, State, dry_run};
 use robot_core::kin::*;
 use robot_core::link::{OffStep, power_off_step};
 use robot_core::program::*;
@@ -119,6 +120,14 @@ impl App {
         let q = self.c.q;
         self.c = Controller::new(&self.p);
         self.c.q = q;
+    }
+
+    fn open_demo(&mut self, d: &Demo) {
+        // The time since the start, down to fractions of a microsecond, is random enough here.
+        match (d.make)(&self.p.robot, self.last_time.to_bits()) {
+            Ok(p) => { self.replace(p); self.left = Left::Program; self.say(false, format!("Opened the demo \"{}\". Undo brings your project back", d.name)); }
+            Err(e) => self.say(true, format!("Could not open the demo: {e}")),
+        }
     }
 
     /// Stops everything: program, jogging and the real arm.
@@ -302,7 +311,10 @@ impl App {
                 ui.add_enabled_ui(!self.locked(), |ui| {
                     if ui.button("New project").clicked() { self.replace(Project::empty()); ui.close(); }
                     if ui.button("Open…").clicked() { host::open_file(); ui.close(); }
-                    if ui.button("Load the demo").clicked() { self.replace(Project::demo()); ui.close(); }
+                    ui.menu_button("Demos", |ui| for (i, d) in DEMOS.iter().enumerate() {
+                        if i == 0 || DEMOS[i - 1].group != d.group { if i > 0 { ui.separator(); } ui.weak(d.group); }
+                        if ui.button(d.name).on_hover_text(d.about).clicked() { self.open_demo(d); ui.close(); }
+                    });
                 });
                 if ui.button("Save project").clicked() { host::download(&format!("{}.json", self.p.name), &self.p.save()); ui.close(); }
                 if ui.button("Export program listing").clicked() { host::download(&format!("{}.txt", self.p.name), &listing(&self.p)); ui.close(); }
@@ -766,10 +778,9 @@ impl App {
                 egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label("Simulated inputs");
-                        for i in 1..=8 {
-                            let k = format!("in{i}");
-                            let on = self.c.vars.get(&k).copied().unwrap_or(0.0) != 0.0;
-                            if ui.selectable_label(on, &k).clicked() { self.c.vars.insert(k, if on { 0.0 } else { 1.0 }); }
+                        for k in INPUTS {
+                            let on = self.c.vars.get(k).copied().unwrap_or(0.0) != 0.0;
+                            if ui.selectable_label(on, k).clicked() { self.c.vars.insert(k.into(), if on { 0.0 } else { 1.0 }); }
                         }
                     });
                     let locked = self.locked();
@@ -784,7 +795,7 @@ impl App {
                             if ui.add_enabled(!locked, egui::Button::new("Delete")).clicked() { del = Some(k.clone()); }
                             ui.end_row();
                         }
-                        for (k, v) in self.c.vars.iter().filter(|(k, _)| !self.p.vars.contains_key(*k) && !k.starts_with("in")) { ui.label(k); ui.monospace(format!("{v}")); ui.weak("set by program"); ui.end_row(); }
+                        for (k, v) in self.c.vars.iter().filter(|(k, _)| !self.p.vars.contains_key(*k) && !INPUTS.contains(&k.as_str())) { ui.label(k); ui.monospace(format!("{v}")); ui.weak("set by program"); ui.end_row(); }
                     });
                     if let Some(k) = del { self.p.vars.remove(&k); }
                     if ui.add_enabled(!locked, egui::Button::new("+ Variable")).clicked() {

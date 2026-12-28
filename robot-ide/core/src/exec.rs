@@ -6,6 +6,9 @@ use crate::program::{Cmd, HOME, Node, Project, Target, describe};
 use crate::world::{Item, collision, drop_item};
 use std::collections::HashMap;
 
+/// Simulated input signals, 0 or 1.
+pub const INPUTS: [&str; 8] = ["in1", "in2", "in3", "in4", "in5", "in6", "in7", "in8"];
+
 #[derive(Clone, Debug)]
 enum Op {
     Do(Node),
@@ -155,7 +158,8 @@ impl Controller {
     pub fn start(&mut self, program: &str, step: bool) {
         if matches!(self.state, State::Paused | State::Running) { return self.resume(step); }
         self.abort();
-        let inputs: Vec<_> = self.vars.iter().filter(|(k, _)| k.starts_with("in")).map(|(k, v)| (k.clone(), *v)).collect();
+        // Inputs keep their state. One that was never switched is off.
+        let inputs: Vec<_> = INPUTS.iter().map(|k| (k.to_string(), self.vars.get(*k).copied().unwrap_or(0.0))).collect();
         self.vars = self.project.vars.clone();
         self.vars.extend(inputs);
         match compile(&self.project) {

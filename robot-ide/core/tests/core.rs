@@ -1,3 +1,4 @@
+use robot_core::demo::DEMOS;
 use robot_core::exec::{Controller, Jog, State, dry_run};
 use robot_core::expr::{Vars, eval};
 use robot_core::kin::*;
@@ -164,6 +165,90 @@ fn demo_moves_both_cubes_to_the_tray_at_every_speed() {
 }
 
 #[test]
+fn random_points_demo_visits_20_reachable_points() {
+    let mut slow = 0.0f64;
+    for seed in 0..60 {
+        let p = (DEMOS[2].make)(&RobotCfg::default(), seed).unwrap();
+        assert_eq!(p.points.len(), 21);
+        let d = dry_run(&Controller::new(&p), "Main");
+        assert!(d.problem.is_none(), "seed {seed}: {:?}", d.problem);
+        slow = slow.max(d.seconds);
+        let tips: Vec<_> = p.points[1..].iter().map(|t| p.robot.fk(&t.q, 0.0)).collect();
+        for (i, a) in tips.iter().enumerate() {
+            assert!(a.z >= 40.0 - 1e-6);
+            for b in &tips[..i] { assert!((a.x - b.x).hypot(a.y - b.y).hypot(a.z - b.z) >= 40.0 - 1e-6); }
+        }
+    }
+    println!("longest at 1x: {slow:.0} s");
+    let points = |seed| (DEMOS[2].make)(&RobotCfg::default(), seed).unwrap().points;
+    assert!(points(1) == points(1) && points(1) != points(2));
+
+    // Run one for real and check that the arm stops at every point in turn.
+    let p = (DEMOS[2].make)(&RobotCfg::default(), 7).unwrap();
+    let mut c = Controller::new(&p);
+    c.start("Main", false);
+    let mut next = 1;
+    for _ in 0..40_000 {
+        c.tick(0.02, None);
+        if next <= 20 && (0..6).all(|i| (c.q[i] - p.points[next].q[i]).abs() < 0.2) { next += 1; }
+        if c.state != State::Running { break; }
+    }
+    assert_eq!((c.state, next), (State::Idle, 21), "{:?}", c.log);
+}
+
+#[test]
+fn stacking_demo_builds_a_straight_tower_without_touching_anything() {
+    let p0 = (DEMOS[1].make)(&RobotCfg::default(), 0).unwrap();
+    for factor in [1.0, 3.0, 5.0, MAX_FACTOR] {
+        let mut p = p0.clone();
+        p.robot.set_speed_factor(factor);
+        let mut c = Controller::new(&p);
+        let d = dry_run(&c, "Main");
+        assert!(d.problem.is_none(), "{factor}x: {:?}", d.problem);
+        println!("stack at {factor}x: {:.0} s", d.seconds);
+        c.start("Main", false);
+        let mut picked = vec![];
+        for _ in 0..100_000 {
+            c.tick(p.robot.step(), None);
+            let tip = c.pose();
+            for (i, a) in c.items.iter().enumerate() {
+                // The carried box must not run into another one.
+                if let Some((k, _)) = c.held && k != i {
+                    let b = &c.items[k];
+                    assert!((0..3).any(|j| (a.pos[j] - b.pos[j]).abs() > (a.size[j] + b.size[j]) / 2.0 - 0.01), "{factor}x: {} hits {}", b.name, a.name);
+                }
+                // Fingertips may be inside a box's outline only when picking or placing it, so straight above or below the lift height.
+                let over = (tip.x - a.pos[0]).hypot(tip.y - a.pos[1]);
+                let inside = robot_core::world::box_distance([tip.x, tip.y, tip.z], a) < 8.0;
+                assert!(!inside || over < 3.0, "{factor}x: gripper brushes {}", a.name);
+            }
+            if let Some((k, _)) = c.held && picked.last() != Some(&k) { picked.push(k); }
+            if c.state != State::Running { break; }
+        }
+        assert_eq!((c.state, picked), (State::Idle, vec![0, 1, 2, 3]), "{:?}", c.log);
+        let mut top = 0.0;
+        for b in &c.items {
+            assert!((b.pos[2] - b.size[2] / 2.0 - top).abs() < 1e-6, "{b:?}");
+            assert!((b.pos[0] - c.items[0].pos[0]).hypot(b.pos[1] - c.items[0].pos[1]) < 2.0, "{b:?}");
+            top += b.size[2];
+        }
+    }
+    for i in 0..4 { let t = |n: String| p0.robot.fk(&p0.points.iter().find(|p| p.name == n).unwrap().q, 0.0).pitch; println!("box {} at {:.0} mm, tilt {:.0}", i + 1, p0.items[i].pos[0].hypot(p0.items[i].pos[1]), t(format!("BOX{}", i + 1))); }
+}
+
+#[test]
+fn demos_keep_the_robot_settings_and_report_impossible_ones() {
+    let mut r = RobotCfg { servo_offset: [2.0, -5.0, 0.0, 0.0, 0.0, 0.0], ..Default::default() };
+    r.set_speed_factor(5.0);
+    for d in &DEMOS {
+        let p = (d.make)(&r, 3).unwrap();
+        assert_eq!(p.robot, r, "{}", d.name);
+        assert!(dry_run(&Controller::new(&p), "Main").problem.is_none(), "{}", d.name);
+        assert!((d.make)(&RobotCfg { hi: [91.0; 6], lo: [89.0; 6], ..r.clone() }, 3).is_err(), "{}", d.name);
+    }
+}
+
+#[test]
 fn fast_jog_brakes_before_the_joint_limit() {
     let mut p = Project::empty();
     p.robot.set_speed_factor(MAX_FACTOR);
@@ -283,4 +368,96 @@ fn project_round_trips_and_rejects_garbage() {
     fast.robot.vmax = [500.0; 6];
     assert!(Project::load(&fast.save()).unwrap().robot.vmax[0] <= FIRMWARE_VMAX);
     assert!(listing(&p).contains("DEF Main()"));
+}
+
+/// Runs a demo to its end. `inputs` may switch signals; it gets the running controller at every step.
+fn finish(name: &str, mut inputs: impl FnMut(&mut Controller)) -> Controller {
+    let p = (DEMOS.iter().find(|d| d.name == name).unwrap().make)(&RobotCfg::default(), 0).unwrap();
+    let mut c = Controller::new(&p);
+    c.start("Main", false);
+    for _ in 0..20_000 { c.tick(0.02, None); inputs(&mut c); if matches!(c.state, State::Idle | State::Fault) { break; } }
+    assert_eq!(c.state, State::Idle, "{name}: {:?}", c.log);
+    c
+}
+
+#[test]
+fn every_demo_passes_the_check_at_every_speed() {
+    let mut bad = vec![];
+    for d in &DEMOS {
+        for factor in [1.0, 3.0, 5.0, MAX_FACTOR] {
+            let mut r = RobotCfg::default();
+            r.set_speed_factor(factor);
+            let p = match (d.make)(&r, 5) { Ok(p) => p, Err(e) => { bad.push(format!("{}: {e}", d.name)); break; } };
+            let run = dry_run(&Controller::new(&p), "Main");
+            if let Some((_, e)) = run.problem { bad.push(format!("{} at {factor}x: {e}", d.name)); break; }
+            if factor == 1.0 { println!("{}: {:.0} s", d.name, run.seconds); }
+            assert_eq!(Project::load(&p.save()).unwrap().programs, p.programs);
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+fn sorting_example_puts_two_cubes_on_each_side() {
+    let c = finish("Left or right", |_| {});
+    for (i, it) in c.items.iter().enumerate() {
+        let want = [30.0 + 50.0 * (i / 2) as f64, if i % 2 == 0 { 245.0 } else { -245.0 }, 15.0];
+        assert!((0..3).all(|k| (it.pos[k] - want[k]).abs() < 12.0), "{it:?}");
+    }
+}
+
+#[test]
+fn tray_example_fills_the_tray_in_rows() {
+    let c = finish("Fill a tray", |_| {});
+    for (i, it) in c.items[..4].iter().enumerate() {
+        let want = [-25.0 + 50.0 * (i / 2) as f64, 250.0 + 50.0 * (i % 2) as f64, 25.0];
+        assert!((0..3).all(|k| (it.pos[k] - want[k]).abs() < 12.0), "{it:?}");
+    }
+}
+
+#[test]
+fn signal_example_follows_the_inputs() {
+    // Nobody has touched an input yet, so the program must wait instead of failing.
+    // Each round: in1 on for 10 s, then off for 10 s. in2 is on only in the first round.
+    let (mut t, mut side) = (0, vec![]);
+    finish("Signals", |c| {
+        t += 1;
+        if t < 500 { assert_eq!(c.state, State::Running, "{:?}", c.log); assert!(c.pose().y.abs() < 1.0); return; }
+        let (round, phase) = ((t - 500) / 1000, (t - 500) % 1000);
+        c.vars.insert("in1".into(), (phase < 500) as u8 as f64);
+        c.vars.insert("in2".into(), (round == 0) as u8 as f64);
+        if phase == 499 { side.push(c.pose().y.round()); }
+    });
+    assert_eq!(side, [100.0, -100.0, -100.0]);
+}
+
+#[test]
+fn a_variable_starting_with_in_is_not_an_input() {
+    let mut p = project(vec![set("index", "index + 1")]);
+    p.vars.insert("index".into(), 0.0);
+    let mut c = Controller::new(&p);
+    for _ in 0..2 { c.start("Main", false); run(&mut c, 1.0); assert_eq!(c.vars["index"], 1.0); }
+}
+
+#[test]
+fn wall_example_needs_its_detour() {
+    let mut p = (DEMOS.iter().find(|d| d.name == "Over the wall").unwrap().make)(&RobotCfg::default(), 0).unwrap();
+    for n in &mut p.programs[0].body { if matches!(n.cmd, Cmd::Lin { blend, .. } if blend > 0.0) { n.enabled = false; } }
+    let d = dry_run(&Controller::new(&p), "Main");
+    assert!(d.problem.as_ref().is_some_and(|p| p.1.contains("Wall")), "{:?}", d.problem);
+}
+
+/// MANUAL.md shows every example with its points and its listing, exactly as the app has them.
+#[test]
+fn manual_matches_the_examples() {
+    let manual = include_str!("../../../MANUAL.md").replace('\r', "");
+    let mut missing = String::new();
+    for d in DEMOS.iter().filter(|d| d.group.starts_with("Examples")) {
+        let p = (d.make)(&RobotCfg::default(), 0).unwrap();
+        let points: Vec<_> = p.points[1..].iter().map(|t| { let e = p.robot.fk(&t.q, 0.0); format!("`{}` X {:.0}, Y {:.0}, Z {:.0}, tilt {:.0}°", t.name, e.x, e.y + 0.0, e.z, e.pitch).replace("-0,", "0,") }).collect();
+        let list = listing(&p);
+        let want = format!("Points: {}\n\n```text\n{}```\n", points.join("; "), &list[list.find("DEF ").unwrap()..]);
+        if !manual.contains(&want) { missing += &format!("@@{}@@\n{want}", d.name); }
+    }
+    assert!(missing.is_empty(), "MANUAL.md differs from the app:\n{missing}@@end@@");
 }
