@@ -2,7 +2,7 @@
 
 A simple 3D simulation and programming tool for a robot arm (Braccio) in Rust.
 
-Build programs from blocks, try them on a 3D model, then run them on a real TinkerKit Braccio arm. The app runs on Windows x64. The same code also builds for the browser.
+Build programs from blocks, try them on a 3D model, then run them on a real TinkerKit Braccio arm. The app runs on Windows x64. A web version, for simulation only, runs in the browser.
 
 ![Braccio Studio stacking four boxes in the simulation](docs/images/overview.png)
 
@@ -55,6 +55,11 @@ The arm needs the firmware in `firmware.asm`. It **replaces the sketch on the bo
     .\flash.ps1 firmware.bin -Port COM11
 
 Use your own port number. The script verifies what it has written.
+
+## Getting the app
+
+- **Windows x64:** download the zip file from the [latest release](https://github.com/AxelWol/robo-studio/releases/latest), unpack it and start `BraccioStudio.exe`. It is not signed yet, so Windows may warn about it or Smart App Control may block it.
+- **Browser:** open the [web version](https://axelwol.github.io/robo-studio/). It has the full simulation but cannot control a real arm.
 
 ## Building the app
 
@@ -140,6 +145,7 @@ If Windows lists the controller but the app does not detect it, switch the contr
 | `robot-ide/core/` | Kinematics, planning, program execution, arm protocol |
 | `robot-ide/app/` | User interface, 3D view, Windows and browser access |
 | `robot-ide/app/icon.ico`, `robot-ide/app/make-icon.ps1` | App icon in 16 sizes from 16 to 256 pixels, and the script that draws it |
+| `.github/` | Workflows that test, build and publish the app |
 | `robot-ide/web/`, `robot-ide/start.ps1` | Browser version and its local server |
 
 ## Contributing

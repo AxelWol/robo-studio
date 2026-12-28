@@ -3,6 +3,8 @@
   const s = { connected: 0, busy: 0, replies: 0, failures: 0, last: 0, latency: 0, power: 0, deg: [0, 0, 0, 0, 0, 0], error: "" };
   let file = null;
   async function call(body) {
+    // start.ps1 fills in the token. Without it, the page comes from a plain web server that has no arm bridge.
+    if (window.ARM_TOKEN.startsWith("__")) { s.error = "This web version is a simulation only. Use the Windows app to control a real arm."; return null; }
     const t = performance.now();
     const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 2500);
     try {
