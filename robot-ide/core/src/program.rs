@@ -88,22 +88,23 @@ impl Project {
     }
 
     /// Pick and place with a counter, frames, blending and a subprogram.
-    pub fn demo() -> Self {
+    pub fn pick_and_place(robot: &RobotCfg) -> Result<Self, String> {
         let mut p = Self::empty();
+        p.robot = robot.clone();
         p.name = "Pick and place demo".into();
         let cube = |n: &str, x: f64, y: f64, s: f64| Item { name: n.into(), pos: [x, y, s / 2.0], size: [s; 3], part: true };
         p.items = vec![
             cube("Cube 1", 245.0, -60.0, 30.0), cube("Cube 2", 245.0, 0.0, 30.0),
             Item { name: "Tray".into(), pos: [55.0, 250.0, 5.0], size: [120.0, 60.0, 10.0], part: false },
         ];
-        let robot = p.robot.clone();
-        let mut teach = |n: &str, x: f64, y: f64, z: f64| {
+        let mut teach = |n: &str, x: f64, y: f64, z: f64| -> Result<(), String> {
             let pose = crate::kin::Pose { x, y, z, pitch: 150.0, roll: 0.0 };
-            let q = robot.ik(&pose, 0.0, &[90.0, 60.0, 150.0, 150.0, 90.0, 20.0]).expect("demo point is reachable");
+            let q = robot.ik(&pose, 0.0, &[90.0, 60.0, 150.0, 150.0, 90.0, 20.0]).map_err(|_| format!("{n} is not reachable with the current robot settings"))?;
             p.points.push(Point { name: n.into(), q });
+            Ok(())
         };
-        teach("PICK", 245.0, -60.0, 20.0);
-        teach("PLACE", 30.0, 250.0, 31.0);
+        teach("PICK", 245.0, -60.0, 20.0)?;
+        teach("PLACE", 30.0, 250.0, 31.0)?;
         p.vars.insert("n".into(), 0.0);
         let t = Target::new;
         let shift = |pt: &str, step: &str, axis: usize, z: &str| { let mut t = Target::z(pt, z); t.offset[axis] = step.into(); t };
@@ -134,8 +135,10 @@ impl Project {
             p.node(Cmd::Message { text: "Done".into() }),
         ];
         p.programs.push(Program { name: "Finish".into(), body: fin });
-        p
+        Ok(p)
     }
+    /// The project shown on the first start.
+    pub fn demo() -> Self { Self::pick_and_place(&RobotCfg::default()).expect("reachable with default settings") }
 
     pub fn load(s: &str) -> Result<Self, String> {
         let mut p: Self = serde_json::from_str(s).map_err(|e| format!("not a valid project file: {e}"))?;

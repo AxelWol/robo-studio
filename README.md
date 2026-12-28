@@ -4,6 +4,10 @@ A simple 3D simulation and programming tool for a robot arm (Braccio) in Rust.
 
 Build programs from blocks, try them on a 3D model, then run them on a real TinkerKit Braccio arm. The app runs on Windows x64. The same code also builds for the browser.
 
+![Braccio Studio stacking four boxes in the simulation](docs/images/overview.png)
+
+**[Read the manual](MANUAL.md)** to learn the app, every command and how to write your own programs, with 16 examples.
+
 **Early version.** The simulation, program core, arm protocol and firmware are covered by tests that need no hardware. On the real arm, power-on, joint directions, control with the Xbox controller and the speed limits of each joint have been tested. Whole programs have no recorded test on it yet.
 
 ## Safety
@@ -20,10 +24,19 @@ Build programs from blocks, try them on a 3D model, then run them on a real Tink
 ## Features
 
 - **Programming:** blocks for joint, linear and circular moves, gripper, loops, conditions, variables, subprograms, waits, messages, frames and tools, with undo and breakpoints.
+- **Examples:** 3 demos and 16 short example programs, ready to run and explained in the [manual](MANUAL.md).
 - **Simulation:** 3D view, reach and limit checks, collisions with the table and parts, gripping, cycle time.
 - **Teaching:** jog joints or the tool tip with the mouse or an Xbox controller, then save points.
 - **Live control:** soft start, guided power off, slow test mode, automatic mode, pause and stop.
 - **Monitoring:** charts for joint angles, tool speed and lag, plus signals, variables and a log.
+
+## Screenshots
+
+| | |
+|---|---|
+| ![A selected block with its settings](docs/images/block.png) Edit a block | ![A program waiting for an input signal](docs/images/signals.png) Decide by input signals |
+| ![One square drawn at three places](docs/images/bases.png) Run one task at several places | ![A house drawn in one line](docs/images/house.png) Draw with a pen as a tool |
+| ![Cubes and a tray in the Cell tab](docs/images/cell.png) Set up parts and obstacles | ![The list of demos and examples](docs/images/demos.png) Open demos and examples |
 
 ## Hardware
 
@@ -57,7 +70,7 @@ For the browser version, also add the target `wasm32-unknown-unknown`, run `carg
 
 ## First steps
 
-1. Start the app and press **Run** to watch the demo in simulation.
+1. Start the app and press **Run** to watch the pick-and-place demo in simulation. More demos are under **File > Demos**. The [manual](MANUAL.md#2-your-first-program) shows how to build your own program.
 2. Press **Connect**. If the port shown does not exist, the app looks for the Arduino itself.
 3. Hold the arm upright and plug in its power supply.
 4. Press **Power on…**, choose **Home (upright)**, confirm that the arm matches the 3D view, then press **Power on**. The app goes live after about three seconds.
@@ -75,9 +88,25 @@ For the browser version, also add the target `wasm32-unknown-unknown`, run `carg
 | Wrist pitch, wrist roll, gripper | 144°/s (8x) | 480°/s² |
 
 These limits come from filmed tests on one real arm, moving one joint at a time without a load. Above them, shoulder and elbow made the arm swing. The base was tested only with the arm upright. Clamp the base, raise the speed step by step, and go slower with a load or a stretched-out arm.
+
 **T1 slow** limits programs to 30 % and jogging to 60 %, and never goes faster than it does at 3x.
 
 Older firmware still works. The app recognises it and limits the speed to 1x or 3x.
+
+## Demos
+
+**File > Demos** opens a demo in place of the current project. **Undo** brings your project back, and your robot settings are kept.
+
+| Demo | What it does |
+|---|---|
+| Pick and place | Moves two cubes onto a tray |
+| Stack four boxes | Picks up four different boxes and stacks them, the largest at the bottom |
+| 20 random points | Visits 20 random points in space, with new points every time you open it |
+
+The same menu holds 16 short examples, one for each idea: straight lines, circles, smooth corners, loops, decisions, subprograms, signals, bases, tools and more. The [manual](MANUAL.md#5-commands) explains them.
+
+The random points cover the arm's whole reach, about 44 cm to every side. The app only checks for the table, the arm itself and the objects listed under **Cell**. Before running it on the real arm, clear that space completely and start slowly.
+
 ## Xbox controller
 
 | Control | Action |
@@ -100,6 +129,7 @@ If Windows lists the controller but the app does not detect it, switch the contr
 
 | Path | Content |
 |---|---|
+| `MANUAL.md`, `docs/images/` | Manual and its screenshots |
 | `firmware.asm`, `build.ps1`, `flash.ps1` | Firmware, its assembler and the installer |
 | `braccio.ps1` | Arm control from PowerShell, without the app |
 | `tests/` | Firmware tests in a small emulator |
