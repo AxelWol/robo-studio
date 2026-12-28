@@ -1,3 +1,4 @@
+use robot_core::calib::*;
 use robot_core::demo::DEMOS;
 use robot_core::exec::{Controller, Jog, State, dry_run};
 use robot_core::expr::{Vars, eval};
@@ -515,4 +516,140 @@ fn house_can_be_drawn_on_a_10_mm_board() {
     assert!(dry_run(&Controller::new(&p), "Main").problem.is_some());
     p.robot.table_clearance = 5.0;
     assert!(dry_run(&Controller::new(&p), "Main").problem.is_none());
+}
+
+/// Holds one joint's jog button until the joint stops.
+fn hold(c: &mut Controller, i: usize, v: f64) {
+    let mut want = [0.0; 6];
+    want[i] = v;
+    for _ in 0..3000 { c.tick(0.02, Some(Jog::Joint(want))); }
+    for _ in 0..50 { c.tick(0.02, None); }
+}
+
+#[test]
+fn calibration_can_reach_every_angle_the_firmware_allows() {
+    for (offset, reversed) in [(0.0, false), (5.0, false), (-5.0, true)] {
+        let mut p = Project::empty();
+        p.robot = RobotCfg { servo_offset: [offset; 6], servo_reversed: [reversed; 6], lo: [60.0, 60.0, 60.0, 60.0, 60.0, 40.0], hi: [120.0, 120.0, 120.0, 120.0, 120.0, 50.0], ..Default::default() };
+        p.robot = search_range(&p.robot);
+        for i in 0..6 {
+            let mut ends = [-8.0, 8.0].map(|v| {
+                let mut c = Controller::new(&p);
+                hold(&mut c, i, v);
+                assert!(!c.log.iter().any(|l| l.1.contains("blocked")), "{}: {:?}", NAMES[i], c.log);
+                p.robot.to_servo(&c.q)[i]
+            });
+            ends.sort_by(f64::total_cmp);
+            assert!((ends[0] - SERVO_LO[i]).abs() < 0.3 && (ends[1] - SERVO_HI[i]).abs() < 0.3, "{} {ends:?}", NAMES[i]);
+        }
+    }
+}
+
+#[test]
+fn calibration_turns_marks_into_offsets_and_limits() {
+    let mut m = Marks::default();
+    let old = RobotCfg::default();
+    assert!(m.is_empty() && m.result(&old).unwrap() == old);
+    m.straight[1] = Some(95.04);
+    m.low[1] = Some(20.0);
+    m.high[1] = Some(165.0); // the firmware's end: no margin
+    m.low[5] = Some(14.0);
+    m.high[5] = Some(68.0);
+    let r = m.result(&old).unwrap();
+    assert_eq!((r.servo_offset[1], r.lo[1], r.hi[1]), (5.0, 17.0, 160.0));
+    assert_eq!((r.servo_offset[5], r.lo[5], r.hi[5]), (0.0, 16.0, 66.0));
+    assert_eq!((r.lo[2], r.hi[2], r.links, r.vmax), (0.0, 180.0, old.links, old.vmax));
+    // The marked places themselves are now out of bounds, on the real servo, by the margin.
+    let s = (r.to_servo(&r.lo), r.to_servo(&r.hi));
+    assert!(s.0[1] >= 22.0 && s.0[5] >= 16.0 && s.1[5] <= 66.0);
+
+    // Calibrating only the offset again leaves the ends where they really are.
+    let again = Marks { straight: [None, Some(92.0), None, None, None, None], ..Default::default() }.result(&r).unwrap();
+    assert!((again.to_servo(&again.lo)[1] - r.to_servo(&r.lo)[1]).abs() < 1e-9);
+    assert!((again.to_servo(&again.hi)[1] - r.to_servo(&r.hi)[1]).abs() < 1e-9);
+
+    // A reversed servo: the joint's low end is the servo's high end.
+    let rev = RobotCfg { servo_reversed: [true; 6], ..Default::default() };
+    let r = Marks { straight: [Some(87.0), None, None, None, None, None], low: [Some(170.0), None, None, None, None, None], high: [Some(10.0), None, None, None, None, None] }.result(&rev).unwrap();
+    assert_eq!((r.servo_offset[0], r.lo[0], r.hi[0]), (-3.0, 9.0, 165.0));
+
+    let fails = |m: Marks, part: &str| { let e = m.result(&old).unwrap_err(); assert!(e.contains(part), "{e}"); };
+    fails(Marks { straight: [Some(125.0), None, None, None, None, None], ..Default::default() }, "at most 30°");
+    fails(Marks { low: [None, None, Some(100.0), None, None, None], ..Default::default() }, "must contain 90°");
+    fails(Marks { high: [None, None, None, None, None, Some(40.0)], ..Default::default() }, "must contain 45°");
+}
+
+#[test]
+fn calibration_files_round_trip_and_reject_nonsense() {
+    let mut m = Marks::default();
+    m.straight[1] = Some(95.0);
+    m.low[1] = Some(30.0);
+    let r = m.result(&RobotCfg::default()).unwrap();
+    let c = Calibration::of(&r);
+    let text = c.save();
+    assert!(Calibration::is_file(&text) && !Calibration::is_file(&Project::demo().save()) && !Calibration::is_file("no"));
+    assert_eq!(Calibration::load(&text).unwrap(), c);
+    assert!(Project::load(&text).is_err());
+    for (from, to) in [("braccio-calibration", "other"), ("\"version\": 1", "\"version\": 2"), ("5.0", "50.0"), ("5.0", "null"), ("180.0", "999.0")] {
+        assert!(text.contains(from));
+        assert!(Calibration::load(&text.replace(from, to)).is_err(), "{from} -> {to}");
+    }
+
+    // The arm's calibration follows into other projects, but an uncalibrated app keeps the project's own.
+    let mut p = Project::empty();
+    assert!(c.carry_over(&mut p.robot) && Calibration::of(&p.robot) == c && !c.carry_over(&mut p.robot));
+    assert!(!Calibration::default().carry_over(&mut p.robot) && Calibration::of(&p.robot) == c);
+    assert_eq!(Project::load(&p.save()).unwrap().robot, p.robot);
+}
+
+#[test]
+fn a_joint_outside_its_range_can_only_move_back_in() {
+    let mut p = Project::empty();
+    p.robot.lo[4] = 60.0;
+    let mut c = Controller::new(&p);
+    c.q[4] = 50.0;
+    hold(&mut c, 4, -8.0);
+    assert_eq!(c.q[4], 50.0);
+    hold(&mut c, 4, 8.0);
+    assert!(c.q[4] > 100.0);
+    hold(&mut c, 4, -8.0);
+    assert!((c.q[4] - 60.0).abs() < 0.3, "{}", c.q[4]);
+}
+
+/// Goes through every step like a person would, on an arm whose servos are all fitted 4° off.
+#[test]
+fn calibration_steps_cover_all_six_joints() {
+    for reversed in [false, true] {
+        let mut p = Project::empty();
+        p.robot.servo_reversed = [reversed, reversed, reversed, reversed, reversed, false];
+        p.robot = search_range(&p.robot);
+        let mut m = Marks::default();
+        let mut c = Controller::new(&p);
+        for step in STEPS {
+            c.go_to(&m.upright(&p.robot), 80.0);
+            for _ in 0..3000 { c.tick(0.02, None); if c.state == State::Idle { break; } }
+            assert_eq!(c.state, State::Idle, "{step:?} {:?}", c.log);
+            match step.1 {
+                Kind::Straight => c.q[step.0] += 4.0,
+                Kind::Lowest => { assert!(m.mark(step, &p.robot, &c.q).unwrap_err().contains("Hold −")); hold(&mut c, step.0, -8.0); }
+                Kind::Highest => { assert!(m.mark(step, &p.robot, &c.q).unwrap_err().contains("Hold +")); hold(&mut c, step.0, 8.0); }
+            }
+            assert_eq!(m.get(step), None);
+            m.mark(step, &p.robot, &c.q).unwrap();
+            assert!(m.get(step).is_some());
+        }
+        let mut old = RobotCfg { servo_reversed: p.robot.servo_reversed, ..Default::default() };
+        let r = m.result(&old).unwrap();
+        for i in 0..6 {
+            let want = if i == 5 { 0.0 } else if reversed { -4.0 } else { 4.0 };
+            assert!((r.servo_offset[i] - want).abs() < 0.11 && r.excess(&HOME, i) < -20.0, "{} {r:?}", NAMES[i]);
+        }
+        // Upright is the same place for the servos before and after saving.
+        let (a, b) = (old.to_servo(&m.upright(&old)), r.to_servo(&HOME));
+        assert!((0..6).all(|i| (a[i] - b[i]).abs() < 0.11));
+        old.servo_offset[0] = 3.0;
+        assert_eq!(Marks::default().upright(&old), HOME);
+    }
+    let r = RobotCfg::default();
+    assert!(Marks::default().mark((0, Kind::Straight), &r, &[125.0, 90.0, 90.0, 90.0, 90.0, 45.0]).unwrap_err().contains("at most 30°"));
 }
