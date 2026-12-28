@@ -1,16 +1,45 @@
 //! Demo projects offered in the app. They keep the user's robot settings, so calibration and speed stay as they are.
 use crate::examples as ex;
-use crate::kin::{Joints, Pose, RobotCfg};
+use crate::kin::{Joints, Pose, RobotCfg, SERVO_HI, SERVO_LO};
 use crate::plan::ptp;
-use crate::program::{Cmd, HOME, Point, Program, Project, Target};
+use crate::program::{Cmd, HOME, Node, Point, Program, Project, Target, children_mut};
 use crate::world::{Item, collision};
 
 pub struct Demo {
     pub group: &'static str,
     pub name: &'static str,
     pub about: &'static str,
-    /// The seed varies demos that use chance.
-    pub make: fn(&RobotCfg, u64) -> Result<Project, String>,
+    make: fn(&RobotCfg, u64) -> Result<Project, String>,
+}
+
+impl Demo {
+    /// Creates the project, or says why it cannot run with these settings. The seed varies demos that use chance.
+    pub fn open(&self, robot: &RobotCfg, seed: u64) -> Result<Project, String> {
+        // Create it with the standard gripper settings first, so that a narrower range gets its own message below.
+        let standard = RobotCfg::default();
+        let mut plain = robot.clone();
+        (plain.lo[5], plain.hi[5], plain.servo_offset[5]) = (standard.lo[5], standard.hi[5], standard.servo_offset[5]);
+        let mut p = (self.make)(&plain, seed)?;
+        p.robot = robot.clone();
+
+        let (mut from, mut to) = (HOME[5], HOME[5]);
+        for program in &mut p.programs { gripper_range(&mut program.body, &mut from, &mut to); }
+        let lo = robot.lo[5].max(SERVO_LO[5] - robot.servo_offset[5]);
+        let hi = robot.hi[5].min(SERVO_HI[5] - robot.servo_offset[5]);
+        if from >= lo - 1e-6 && to <= hi + 1e-6 { return Ok(p); }
+        let needs = if from == to { format!("at {from:.0}°") } else { format!("from {from:.0}° to {to:.0}°") };
+        // Rounded inwards, so the message never shows an angle that is not allowed.
+        let (lo, hi) = ((lo - 1e-6).ceil() + 0.0, (hi + 1e-6).floor() + 0.0);
+        if lo > hi { return Err(format!("it needs the gripper {needs}, but the gripper limits and offset in Setup leave no usable angle")); }
+        Err(format!("it needs the gripper {needs}, but Setup allows {lo:.0}° to {hi:.0}°"))
+    }
+}
+
+fn gripper_range(body: &mut [Node], from: &mut f64, to: &mut f64) {
+    for n in body {
+        if let Cmd::Gripper { angle } = n.cmd { (*from, *to) = (from.min(angle), to.max(angle)); }
+        for c in children_mut(&mut n.cmd) { gripper_range(c, from, to); }
+    }
 }
 
 const DEMO: &str = "Demos";
