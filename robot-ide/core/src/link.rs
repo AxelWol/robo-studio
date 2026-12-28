@@ -1,6 +1,6 @@
 //! Link to the arm's firmware: packets, retries, and the thread that owns the port.
 //! The thread freezes the arm if the app goes quiet, even when the window has stopped responding.
-use crate::kin::{Joints, SERVO_HI, SERVO_LO};
+use crate::kin::{Joints, MAX_FACTOR, SERVO_HI, SERVO_LO};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -13,6 +13,8 @@ pub const FREEZE: u8 = 3;
 /// The arm is frozen after this long without a new target.
 pub const QUIET: Duration = Duration::from_millis(700);
 const IDLE: Joints = [90.0, 90.0, 90.0, 90.0, 90.0, 45.0];
+/// Baud rates to try: the current firmware's, then that of older versions.
+pub const BAUDS: [u32; 2] = [38400, 9600];
 /// This many commands in a row without an answer count as a lost connection.
 const LOST: u32 = 3;
 
@@ -25,9 +27,9 @@ pub trait Wire {
 
 pub enum Msg { Open(String), Close, Set(u8, Joints), Stop }
 
-/// `fast`: the firmware allows three times the original speed.
+/// `top`: highest speed factor the firmware allows.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Reply { pub power: u8, pub fast: bool, pub deg: Joints }
+pub struct Reply { pub power: u8, pub top: f64, pub deg: Joints }
 
 pub struct Status {
     pub connected: bool,
@@ -42,7 +44,7 @@ pub struct Status {
 
 impl Default for Status {
     fn default() -> Self {
-        Self { connected: false, busy: false, replies: 0, failures: 0, last: Instant::now(), latency_ms: 0.0, arm: Reply { power: OFF, fast: false, deg: IDLE }, error: String::new() }
+        Self { connected: false, busy: false, replies: 0, failures: 0, last: Instant::now(), latency_ms: 0.0, arm: Reply { power: OFF, top: 1.0, deg: IDLE }, error: String::new() }
     }
 }
 
@@ -58,7 +60,7 @@ pub fn packet(power: u8, deg: &Joints) -> [u8; 15] {
 pub fn parse(r: &[u8; 15]) -> Option<Reply> {
     if r[0] != 0x5A || r.iter().fold(0, |a, x| a ^ x) != 0 || r[1] & 15 > FULL { return None; }
     let deg = std::array::from_fn(|i| (u16::from_le_bytes([r[2 + 2 * i], r[3 + 2 * i]]) as f64 - 1088.0) * 180.0 / 3712.0);
-    Some(Reply { power: r[1] & 15, fast: r[1] & 0x10 != 0, deg })
+    Some(Reply { power: r[1] & 15, top: if r[1] & 0x20 != 0 { MAX_FACTOR } else if r[1] & 0x10 != 0 { 3.0 } else { 1.0 }, deg })
 }
 
 pub fn exchange(w: &mut dyn Wire, power: u8, deg: &Joints) -> Result<Reply, String> {
@@ -88,8 +90,18 @@ fn set(w: &mut dyn Wire, before: u8, power: u8, deg: &Joints) -> Result<Reply, S
     exchange(w, power, deg)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OffStep { Wait(f64), Send, Done, Failed }
+
+/// Switching servo power off: seconds since the user asked for it, and the power the arm last reported.
+/// The wait leaves time to take the arm in both hands.
+pub fn power_off_step(elapsed: f64, power: u8) -> OffStep {
+    const WAIT: f64 = 3.0;
+    if power == OFF { OffStep::Done } else if elapsed < WAIT { OffStep::Wait(WAIT - elapsed) } else if elapsed < WAIT + 3.0 { OffStep::Send } else { OffStep::Failed }
+}
+
 /// Runs until the sender is dropped. `open` opens the named port without resetting the board.
-pub fn worker(rx: Receiver<Msg>, status: &Mutex<Status>, open: impl Fn(&str) -> Result<Box<dyn Wire>, String>) {
+pub fn worker(rx: Receiver<Msg>, status: &Mutex<Status>, open: impl Fn(&str, u32) -> Result<Box<dyn Wire>, String>) {
     let lock = || status.lock().unwrap_or_else(|e| e.into_inner());
     let mut port: Option<Box<dyn Wire>> = None;
     let (mut moving, mut last_set, mut power, mut silent) = (false, Instant::now(), OFF, 0);
@@ -112,7 +124,12 @@ pub fn worker(rx: Receiver<Msg>, status: &Mutex<Status>, open: impl Fn(&str) -> 
             Msg::Open(name) => {
                 port = None;
                 (moving, power, silent) = (false, OFF, 0);
-                open(&name).and_then(|mut p| { let r = exchange(p.as_mut(), FREEZE, &IDLE)?; port = Some(p); Ok(Some(r)) })
+                let mut out = Err(String::new());
+                for baud in BAUDS {
+                    let mut p = match open(&name, baud) { Ok(p) => p, Err(e) => { out = Err(e); break; } };
+                    match exchange(p.as_mut(), FREEZE, &IDLE) { Ok(r) => { port = Some(p); out = Ok(Some(r)); break; } Err(e) => out = Err(e) }
+                }
+                out
             }
             Msg::Close => {
                 if let Some(mut p) = port.take() { let _ = exchange(p.as_mut(), FREEZE, &IDLE); }

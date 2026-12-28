@@ -10,7 +10,7 @@ static STATUS: LazyLock<Mutex<Status>> = LazyLock::new(Default::default);
 static FILE: Mutex<Option<String>> = Mutex::new(None);
 static LINK: LazyLock<Mutex<Sender<Msg>>> = LazyLock::new(|| {
     let (tx, rx) = channel();
-    std::thread::spawn(move || worker(rx, &STATUS, |name| Ok(Box::new(Port(open(name)?)))));
+    std::thread::spawn(move || worker(rx, &STATUS, |name, baud| Ok(Box::new(Port(open(name, baud)?)))));
     Mutex::new(tx)
 });
 
@@ -24,7 +24,7 @@ impl Wire for Port {
     fn clear(&mut self) { let _ = self.0.clear(serialport::ClearBuffer::Input); }
 }
 
-fn open(name: &str) -> Result<Box<dyn SerialPort>, String> {
+fn open(name: &str, baud: u32) -> Result<Box<dyn SerialPort>, String> {
     // Windows may give the Arduino another port number, so look for the board itself if the named port is gone.
     let ports = serialport::available_ports().unwrap_or_default();
     let found = if ports.iter().any(|p| p.port_name.eq_ignore_ascii_case(name)) { name.to_string() } else {
@@ -34,7 +34,7 @@ fn open(name: &str) -> Result<Box<dyn SerialPort>, String> {
     };
     let name = found.as_str();
     // DTR stays off: raising it would reset the Mega and drop the arm.
-    let mut p = serialport::new(name, 9600).timeout(Duration::from_millis(300)).dtr_on_open(false).open().map_err(|e| match e.kind() {
+    let mut p = serialport::new(name, baud).timeout(Duration::from_millis(300)).dtr_on_open(false).open().map_err(|e| match e.kind() {
         serialport::ErrorKind::NoDevice | serialport::ErrorKind::Io(std::io::ErrorKind::PermissionDenied) => format!("{name} is in use by another program. Close it, then press Connect."),
         _ => format!("Cannot open {name}: {e}"),
     })?;
@@ -51,12 +51,12 @@ pub fn send(power: u32, deg: &[f64]) {
 }
 pub fn stop() { post(Msg::Stop); }
 pub fn state() { post(Msg::Stop); }
-/// Connected, busy, replies, failures, ms since the last reply, latency in ms, power, 6 angles, fast firmware.
+/// Connected, busy, replies, failures, ms since the last reply, latency in ms, power, 6 angles, highest speed factor.
 pub fn link() -> Vec<f64> {
     let s = lock(&STATUS);
     let mut v = vec![s.connected as u8 as f64, s.busy as u8 as f64, s.replies as f64, s.failures as f64, s.last.elapsed().as_secs_f64() * 1000.0, s.latency_ms, s.arm.power as f64];
     v.extend(s.arm.deg);
-    v.push(s.arm.fast as u8 as f64);
+    v.push(s.arm.top);
     v
 }
 pub fn link_error() -> String { lock(&STATUS).error.clone() }

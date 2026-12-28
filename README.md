@@ -4,7 +4,7 @@ A simple 3D simulation and programming tool for a robot arm (Braccio) in Rust.
 
 Build programs from blocks, try them on a 3D model, then run them on a real TinkerKit Braccio arm. The app runs on Windows x64. The same code also builds for the browser.
 
-**Early version.** The simulation, program core, arm protocol and firmware are covered by tests that need no hardware. On the real arm, power-on, joint directions and control with the Xbox controller have been tested. Speeds above 1x and whole programs have no recorded test on it yet.
+**Early version.** The simulation, program core, arm protocol and firmware are covered by tests that need no hardware. On the real arm, power-on, joint directions, control with the Xbox controller and the speed limits of each joint have been tested. Whole programs have no recorded test on it yet.
 
 ## Safety
 
@@ -13,7 +13,7 @@ Build programs from blocks, try them on a 3D model, then run them on a real Tink
 - The arm can move suddenly. Clamp the base and keep people clear.
 - The servos have no position sensors. At power-on they jump to the pose shown in the 3D view, so match the two first.
 - The arm drops when it loses power or the board resets. Support it.
-- **The arm stays powered when the app closes.** It freezes and holds its pose. To switch it off, hold the arm and unplug its power supply.
+- **The arm stays powered when the app closes.** It freezes and holds its pose. Use **Power off…** before you close the app, or hold the arm and unplug its power supply.
 - The STOP button is software, not a safety-rated emergency stop. Keep a hand near the power plug.
 - Try every program in simulation first, then at 1x.
 
@@ -22,7 +22,7 @@ Build programs from blocks, try them on a 3D model, then run them on a real Tink
 - **Programming:** blocks for joint, linear and circular moves, gripper, loops, conditions, variables, subprograms, waits, messages, frames and tools, with undo and breakpoints.
 - **Simulation:** 3D view, reach and limit checks, collisions with the table and parts, gripping, cycle time.
 - **Teaching:** jog joints or the tool tip with the mouse or an Xbox controller, then save points.
-- **Live control:** soft start, slow test mode, automatic mode, pause and stop.
+- **Live control:** soft start, guided power off, slow test mode, automatic mode, pause and stop.
 - **Monitoring:** charts for joint angles, tool speed and lag, plus signals, variables and a log.
 
 ## Hardware
@@ -62,11 +62,22 @@ For the browser version, also add the target `wasm32-unknown-unknown`, run `carg
 3. Hold the arm upright and plug in its power supply.
 4. Press **Power on…**, choose **Home (upright)**, confirm that the arm matches the 3D view, then press **Power on**. The app goes live after about three seconds.
 5. Move one joint at a time and compare its direction with the 3D view. If one is wrong, tick **Reversed** for it in **Setup**.
+6. When you are done, press **Power off…**. The arm stops. Hold it, confirm, and it loses power after 3 seconds. Then lower it onto the table.
 
 ## Speed
 
-**Arm speed** goes up to 3x: 18°/s per joint at 1x, 54°/s at 3x. The firmware allows 58°/s at most. **T1 slow** limits programs to 30 % and jogging to 60 % of that. A board with the first firmware is recognised and limited to 1x.
+**Arm speed** goes up to 8x: 18°/s per joint at 1x, 144°/s at 8x. The firmware allows 155°/s at most. Joints that move a lot of weight stop earlier:
 
+| Joint | Highest speed | Highest acceleration |
+|---|---|---|
+| Base, shoulder | 90°/s (5x) | 150°/s² |
+| Elbow | 108°/s (6x) | 200°/s² |
+| Wrist pitch, wrist roll, gripper | 144°/s (8x) | 480°/s² |
+
+These limits come from filmed tests on one real arm, moving one joint at a time without a load. Above them, shoulder and elbow made the arm swing. The base was tested only with the arm upright. Clamp the base, raise the speed step by step, and go slower with a load or a stretched-out arm.
+**T1 slow** limits programs to 30 % and jogging to 60 %, and never goes faster than it does at 3x.
+
+Older firmware still works. The app recognises it and limits the speed to 1x or 3x.
 ## Xbox controller
 
 | Control | Action |

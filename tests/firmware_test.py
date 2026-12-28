@@ -5,7 +5,7 @@ import pathlib, sys
 ROM = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else pathlib.Path(__file__).parent.parent / "firmware.bin").read_bytes()
 W = [ROM[i] | ROM[i + 1] << 8 for i in range(0, len(ROM), 2)]
 MS = 16000  # cycles
-BYTE = 16640  # one byte on the wire at 9615 baud
+BYTE = 4160  # one byte on the wire at 38462 baud
 LO, HI = [1088, 1397, 1088, 1088, 1088, 1294], [4800, 4491, 4800, 4800, 4800, 2593]
 PINS = [(0x25, 5), (0x25, 4), (0x102, 6), (0x102, 3), (0x2E, 3), (0x2E, 5)]
 
@@ -129,7 +129,7 @@ class Mcu:
 
     def cur(s): return [s.m[0x200 + 2 * i] | s.m[0x201 + 2 * i] << 8 for i in range(6)]
 
-    def ask(s, power, target, wait=70):
+    def ask(s, power, target, wait=20):
         p = [0xA5, power] + [b for t in target for b in (t & 255, t >> 8)]
         x = 0
         for b in p: x ^= b
@@ -147,33 +147,33 @@ def parse(b):
 MID = [2944, 2944, 2944, 2944, 2944, 2016]
 m = Mcu()
 m.run(50)
-assert parse(m.ask(3, MID)) == (0x10, MID), "boots with power off and marks its version"
+assert parse(m.ask(3, MID)) == (0x30, MID), "boots with power off and marks its version"
 m.ask(2, [4000] * 6)
-assert parse(m.ask(3, MID))[0] == 0x10, "full power from off is refused"
+assert parse(m.ask(3, MID))[0] == 0x30, "full power from off is refused"
 assert m.m[0x80] == 0x02, "servo supply stays off"
 start = [2500, 2944, 2944, 2944, 2944, 2016]
 m.ask(0, start)
-assert parse(m.ask(1, start)) == (0x11, start) and m.m[0x80] == 0x22, "soft start begins at the given pose"
-assert parse(m.ask(2, start))[0] == 0x12
+assert parse(m.ask(1, start)) == (0x31, start) and m.m[0x80] == 0x22, "soft start begins at the given pose"
+assert parse(m.ask(2, start))[0] == 0x32
 bad = [0xA5, 2] + [0] * 12 + [1]
 n = len(m.tx); m.host(bad); m.run(60); assert len(m.tx) == n, "bad checksum is ignored"
 
-# Far target while the host talks as fast as it can: every frame must stay 20 ms and move at most 24 ticks.
+# Far target while the host talks as fast as it can: every frame must stay 20 ms and move at most 64 ticks.
 m.pulses.clear()
 goal, hist = [9999, 0, 9999, 0, 9999, 9999], []
-for _ in range(12): m.ask(2, goal, 48)
+for _ in range(60): m.ask(2, goal, 10)
 f = [t for t, j, _ in m.pulses if j == 0]
 gaps = [(b - a) / MS for a, b in zip(f, f[1:])]
 w = [x for _, j, x in m.pulses if j == 0]
 steps = [b - a for a, b in zip(w, w[1:])]
 assert max(gaps) < 20.3 and min(gaps) > 19.7, f"servo frames {min(gaps):.2f}..{max(gaps):.2f} ms"
-assert max(steps) < 26 and 22 < sum(steps[3:20]) / 17 < 25, f"steps {steps}"
+assert max(steps) < 66 and 62 < sum(steps[3:20]) / 17 < 65, f"steps {steps}"
 print(f"servo frame {min(gaps):.2f}..{max(gaps):.2f} ms, {sum(steps[3:20]) / 17 * 50 * 180 / 3712:.1f} deg/s under full traffic")
 at = m.cur(); p, now = parse(m.ask(3, MID, 60)); m.run(100)
-assert max(abs(a - b) for a, b in zip(now, m.cur())) <= 24 and max(abs(a - b) for a, b in zip(at, m.cur())) <= 24 * 4, "freeze holds"
-for _ in range(60): m.ask(2, goal)
+assert max(abs(a - b) for a, b in zip(now, m.cur())) <= 64 and max(abs(a - b) for a, b in zip(at, m.cur())) <= 64 * 4, "freeze holds"
+for _ in range(75): m.ask(2, goal)
 assert m.cur() == [HI[0], LO[1], HI[2], LO[3], HI[4], HI[5]], f"limits: {m.cur()}"
-for _ in range(60): m.ask(2, [0, 9999, 0, 9999, 0, 0])
+for _ in range(75): m.ask(2, [0, 9999, 0, 9999, 0, 0])
 assert m.cur() == [LO[0], HI[1], LO[2], HI[3], LO[4], LO[5]], f"limits: {m.cur()}"
 assert m.lost == 0, f"{m.lost} received bytes lost"
 w = [x for _, j, x in m.pulses if j == 1][-1]

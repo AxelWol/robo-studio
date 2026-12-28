@@ -1,5 +1,5 @@
 //! The arm link against a stand-in that behaves like the firmware.
-use robot_core::kin::Joints;
+use robot_core::kin::{Joints, MAX_FACTOR};
 use robot_core::link::*;
 use std::collections::VecDeque;
 use std::sync::mpsc::{Sender, channel};
@@ -7,18 +7,18 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Default)]
-struct Fake { power: u8, target: Vec<u8>, seen: Vec<u8>, garble: u32, unplugged: bool, out: VecDeque<u8> }
-struct Port(Arc<Mutex<Fake>>);
+struct Fake { power: u8, target: Vec<u8>, seen: Vec<u8>, garble: u32, unplugged: bool, old: bool, out: VecDeque<u8> }
+struct Port(Arc<Mutex<Fake>>, u32);
 
 impl Wire for Port {
     fn send(&mut self, b: &[u8]) -> Result<(), String> {
         let mut f = self.0.lock().unwrap();
         if f.unplugged { return Err("device gone".into()); }
-        if b[0] != 0xA5 { return Ok(()); }
+        if b[0] != 0xA5 || self.1 != if f.old { 9600 } else { 38400 } { return Ok(()); }
         assert_eq!(b.iter().fold(0, |a, x| a ^ x), 0);
         f.seen.push(b[1]);
         if b[1] <= FULL && !(b[1] == FULL && f.power == OFF) { f.power = b[1]; f.target = b[2..14].to_vec(); }
-        let mut r = vec![0x5A, f.power | 0x10];
+        let mut r = vec![0x5A, f.power | if f.old { 0x10 } else { 0x30 }];
         r.extend(f.target.clone());
         r.push(r.iter().fold(0, |a, x| a ^ x));
         if f.garble > 0 { f.garble -= 1; r[5] ^= 0x40; }
@@ -41,7 +41,7 @@ fn rig() -> (Arc<Mutex<Fake>>, Sender<Msg>, Arc<Mutex<Status>>) {
     let status = Arc::new(Mutex::new(Status::default()));
     let (tx, rx) = channel();
     let (f, s) = (fake.clone(), status.clone());
-    std::thread::spawn(move || worker(rx, &s, |n| if n == "COM11" { Ok(Box::new(Port(f.clone()))) } else { Err(format!("no {n}")) }));
+    std::thread::spawn(move || worker(rx, &s, |n, baud| if n == "COM11" { Ok(Box::new(Port(f.clone(), baud))) } else { Err(format!("no {n}")) }));
     tx.send(Msg::Open("COM11".into())).unwrap();
     pause(60);
     assert!(status.lock().unwrap().connected);
@@ -55,10 +55,10 @@ fn packets_match_the_firmware() {
     assert_eq!(b[..8], [0xA5, 2, 0x40, 0x04, 0x80, 0x0B, 0xC0, 0x12]);
     let mut r = b;
     r[0] = 0x5A;
-    r[1] = 0x12;
+    r[1] = 0x32;
     r[14] = r[..14].iter().fold(0, |a, x| a ^ x);
     let p = parse(&r).unwrap();
-    assert!(p.fast && p.power == 2 && (p.deg[1] - 90.0).abs() < 0.03);
+    assert!(p.top == MAX_FACTOR && p.power == 2 && (p.deg[1] - 90.0).abs() < 0.03);
     r[4] ^= 1;
     assert_eq!(parse(&r), None);
 }
@@ -123,6 +123,35 @@ fn retries_garbled_replies_and_notices_an_unplugged_cable() {
     tx.send(Msg::Open("COM11".into())).unwrap();
     pause(60);
     assert!(s.lock().unwrap().connected, "reconnects");
+}
+
+#[test]
+fn older_firmware_is_found_at_its_own_baud_rate() {
+    let (f, tx, s) = rig();
+    assert_eq!(s.lock().unwrap().arm.top, MAX_FACTOR);
+    f.lock().unwrap().old = true;
+    tx.send(Msg::Open("COM11".into())).unwrap();
+    pause(400);
+    let s = s.lock().unwrap();
+    assert!(s.connected && s.arm.top == 3.0, "{:?}", s.arm);
+}
+
+#[test]
+fn power_off_stays_off() {
+    let (f, tx, s) = rig();
+    for p in [SOFT, FULL, OFF, FULL] { tx.send(Msg::Set(p, POSE)).unwrap(); }
+    pause(1000);
+    assert_eq!(f.lock().unwrap().seen, [FREEZE, OFF, SOFT, FULL, OFF], "a late target must not reach the arm");
+    assert_eq!(s.lock().unwrap().arm.power, OFF);
+}
+
+#[test]
+fn power_off_waits_until_the_arm_is_held_and_needs_an_answer() {
+    assert_eq!(power_off_step(0.0, FULL), OffStep::Wait(3.0));
+    assert!(matches!(power_off_step(2.9, SOFT), OffStep::Wait(_)));
+    assert_eq!(power_off_step(3.1, FULL), OffStep::Send);
+    assert_eq!(power_off_step(3.2, OFF), OffStep::Done);
+    assert_eq!(power_off_step(6.1, FULL), OffStep::Failed);
 }
 
 #[test]
