@@ -448,8 +448,8 @@ impl Controller {
                 let mut q = self.q;
                 q[i] += self.jog[i] * dt;
                 // A joint outside its range, for example after new limits were set, may still move back in.
-                let out = cfg.excess(&q, i);
-                if out > 1e-6 && out >= cfg.excess(&self.q, i) { self.jog[i] = 0.0; } else { self.q = q; }
+                let (new, old) = (cfg.excesses(&q, i), cfg.excesses(&self.q, i));
+                if (0..4).any(|k| new[k] > 1e-6 && new[k] >= old[k]) { self.jog[i] = 0.0; } else { self.q = q; }
             }
         }
     }

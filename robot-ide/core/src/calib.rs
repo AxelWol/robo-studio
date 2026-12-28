@@ -21,6 +21,9 @@ pub struct Calibration {
     /// See `RobotCfg::calibrated`. A calibration file always counts as one.
     #[serde(skip)]
     calibrated: bool,
+    /// See `RobotCfg::borrowed`.
+    #[serde(skip)]
+    borrowed: bool,
 }
 
 impl Default for Calibration {
@@ -29,18 +32,22 @@ impl Default for Calibration {
 
 impl Calibration {
     pub fn of(r: &RobotCfg) -> Self {
-        Self { kind: KIND.into(), version: 1, servo_offset: r.servo_offset, servo_reversed: r.servo_reversed, lo: r.lo, hi: r.hi, calibrated: r.calibrated }
+        Self { kind: KIND.into(), version: 1, servo_offset: r.servo_offset, servo_reversed: r.servo_reversed, lo: r.lo, hi: r.hi, calibrated: r.calibrated, borrowed: r.borrowed }
     }
 
     pub fn apply(&self, r: &mut RobotCfg) {
-        (r.servo_offset, r.servo_reversed, r.lo, r.hi, r.calibrated) = (self.servo_offset, self.servo_reversed, self.lo, self.hi, self.calibrated);
+        (r.servo_offset, r.servo_reversed, r.lo, r.hi, r.calibrated, r.borrowed) = (self.servo_offset, self.servo_reversed, self.lo, self.hi, self.calibrated, self.borrowed);
     }
 
     /// Puts this arm's calibration into a project from elsewhere, unless this arm was never calibrated.
     /// Returns whether that changed the project.
     pub fn carry_over(&self, r: &mut RobotCfg) -> bool {
-        if *self == Self::default() { return false; }
-        let same = Self { calibrated: self.calibrated, ..Self::of(r) } == *self;
+        if self.borrowed || *self == Self::default() {
+            r.borrowed = false;
+            r.borrowed = Self::of(r) != Self::default();
+            return false;
+        }
+        let same = Self { calibrated: self.calibrated, borrowed: false, ..Self::of(r) } == *self;
         self.apply(r);
         !same
     }
@@ -149,6 +156,7 @@ impl Marks {
     pub fn result(&self, old: &RobotCfg) -> Result<RobotCfg, String> {
         let mut r = self.frame(old);
         r.calibrated |= !self.is_empty();
+        r.borrowed &= self.is_empty();
         let (was_lo, was_hi) = (old.to_servo(&old.lo), old.to_servo(&old.hi));
         let lo = r.from_servo(&std::array::from_fn(|i| self.low[i].unwrap_or(was_lo[i])));
         let hi = r.from_servo(&std::array::from_fn(|i| self.high[i].unwrap_or(was_hi[i])));
