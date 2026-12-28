@@ -10,6 +10,7 @@ use blocks::{Drag, Edit, Loc};
 use eframe::egui::{self, Align2, Color32, DragValue, FontId, Key, Rect, RichText, Sense, Stroke, Ui, vec2};
 use robot_core::exec::{Controller, DryRun, Jog, State, dry_run};
 use robot_core::kin::*;
+use robot_core::link::{OffStep, power_off_step};
 use robot_core::program::*;
 use robot_core::world::Item;
 use std::collections::VecDeque;
@@ -22,7 +23,7 @@ const CURVES: [Color32; 6] = [
     Color32::from_rgb(240, 110, 90), Color32::from_rgb(250, 190, 80), Color32::from_rgb(110, 210, 120),
     Color32::from_rgb(90, 180, 250), Color32::from_rgb(190, 140, 250), Color32::from_rgb(200, 205, 215),
 ];
-/// Speed limit in the slow test mode, as on industrial controllers' T1.
+/// Speed limit in the slow test mode, as on industrial controllers' T1. It stays the same above 3x.
 const SLOW: f64 = 0.3;
 
 #[derive(PartialEq, Clone, Copy)]
@@ -34,6 +35,7 @@ enum Mode { Slow, Auto }
 
 struct Sample { t: f64, q: Joints, arm: Option<Joints>, speed: f64 }
 struct PowerOn { matched: bool, since: Option<f64> }
+struct PowerOff { held: bool, since: Option<f64> }
 
 struct App {
     renderer: Option<Arc<view::Renderer>>,
@@ -59,10 +61,11 @@ struct App {
     live: bool,
     arm: Option<Joints>,
     arm_power: f64,
-    arm_fast: bool,
+    arm_top: f64,
     was_connected: bool,
     last_send: f64,
     power_on: Option<PowerOn>,
+    power_off: Option<PowerOff>,
     // Gamepad.
     pad_prev: [bool; 17],
     pad_on: bool,
@@ -98,7 +101,7 @@ impl App {
         Self {
             renderer, c: Controller::new(&p), cam: Default::default(), left: Left::Program, bottom: Bottom::Joints, prog: 0, sel: None, sel_item: None,
             check: None, show_reach: false, show_trace: true, hist: VecDeque::new(), trace: VecDeque::new(), log, cart_jog: false, jog_speed: 0.5,
-            port: "COM11".into(), mode: Mode::Slow, live: false, arm: None, arm_power: 0.0, arm_fast: false, was_connected: false, last_send: 0.0, power_on: None,
+            port: "COM11".into(), mode: Mode::Slow, live: false, arm: None, arm_power: 0.0, arm_top: 1.0, was_connected: false, last_send: 0.0, power_on: None, power_off: None,
             pad_prev: [false; 17], pad_on: false, pad_enable: false, seen: p.clone(), committed: p.clone(), changed: 0.0, undo: vec![], redo: vec![], last_time: 0.0, p,
         }
     }
@@ -122,7 +125,9 @@ impl App {
     fn stop_all(&mut self, why: &str) {
         if self.was_connected { host::stop(); }
         self.c.abort();
-        if self.live { self.live = false; }
+        self.live = false;
+        self.power_on = None;
+        self.power_off = None;
         self.say(true, format!("STOP ({why})"));
     }
 
@@ -154,9 +159,9 @@ impl App {
     fn go_live(&mut self) {
         let Some(q) = self.arm else { return };
         self.c.abort();
-        if !self.arm_fast && self.p.robot.speed_factor() > 1.0 {
-            self.p.robot.set_speed_factor(1.0);
-            self.say(true, "Speed set to 1x: the board has the old firmware");
+        if self.p.robot.speed_factor() > self.arm_top + 0.01 {
+            self.p.robot.set_speed_factor(self.arm_top);
+            self.say(true, format!("Speed set to {:.0}x: the board has an older firmware", self.arm_top));
         }
         self.c.q = q;
         self.live = true;
@@ -169,14 +174,20 @@ impl App {
         if connected && l[2] > 0.0 {
             self.arm = Some(self.p.robot.from_servo(&std::array::from_fn(|i| l[7 + i])));
             self.arm_power = l[6];
-            self.arm_fast = l.get(13).is_some_and(|v| *v > 0.0);
+            self.arm_top = l.get(13).copied().unwrap_or(1.0);
         }
         if connected != self.was_connected {
             self.was_connected = connected;
             if self.live { self.c.pause(); }
             let why = host::link_error();
             if connected { self.say(false, "Arm connected"); } else if why.is_empty() { self.say(false, "Arm disconnected"); } else { self.say(true, format!("Lost the arm: {why}")); }
-            if !connected { self.live = false; self.arm = None; self.arm_power = 0.0; self.power_on = None; }
+            if !connected {
+                if self.power_off.take().is_some_and(|p| p.since.is_some()) { self.say(true, "Servo power may still be on. Keep holding the arm and unplug its power supply"); }
+                self.live = false;
+                self.arm = None;
+                self.arm_power = 0.0;
+                self.power_on = None;
+            }
         }
         if !connected { return; }
         if self.live && (l[3] >= 3.0 || l[4] > 1500.0) {
@@ -188,9 +199,20 @@ impl App {
         if self.live && let Some(a) = self.arm {
             let lag = (0..6).map(|i| (a[i] - self.c.q[i]).abs()).fold(0.0, f64::max);
             // At higher speeds the arm trails further behind, because of the time each command takes.
-            if lag > 12.0 + 5.0 * self.p.robot.speed_factor() && self.c.state == State::Running { self.c.pause(); self.say(true, format!("Paused: the arm lags {lag:.0}° behind")); }
+            if lag > 15.0 + 3.0 * self.p.robot.speed_factor() && self.c.state == State::Running { self.c.pause(); self.say(true, format!("Paused: the arm lags {lag:.0}° behind")); }
+        }
+        let off = self.power_off.as_ref().and_then(|p| p.since).map(|t| power_off_step(now - t, self.arm_power as u8));
+        match off {
+            Some(OffStep::Done) => { self.power_off = None; self.say(false, "Servo power is off. Lower the arm onto the table"); }
+            Some(OffStep::Failed) => { self.power_off = None; self.say(true, "The arm did not confirm power off. Keep holding it and unplug its power supply"); }
+            _ => {}
         }
         if l[1] > 0.0 { return; }
+        if off == Some(OffStep::Send) {
+            // The arm keeps its own reported pose, so nothing moves before the power goes.
+            if now - self.last_send > 0.2 { self.last_send = now; host::send(0, &l[7..13]); }
+            return;
+        }
         let powering = self.power_on.as_ref().and_then(|p| p.since);
         if let Some(t0) = powering {
             if now - self.last_send > 0.2 {
@@ -199,7 +221,7 @@ impl App {
                 if now - t0 < 3.0 { host::send(1, &s); } else if self.arm_power == 2.0 { self.power_on = None; self.go_live(); } else { host::send(2, &s); }
             }
         } else if self.live {
-            if now - self.last_send > 0.03 { self.last_send = now; host::send(2, &self.p.robot.to_servo(&self.c.q)); }
+            if now - self.last_send > 0.012 { self.last_send = now; host::send(2, &self.p.robot.to_servo(&self.c.q)); }
         } else if now - self.last_send > 0.5 { self.last_send = now; host::state(); }
     }
 
@@ -235,11 +257,14 @@ impl App {
         Some(self.jog(if now[5] { v.map(|x| x * 0.25) } else { v }))
     }
 
+    /// Keeps the slow mode's absolute speed when the arm speed goes above 3x.
+    fn slow(&self) -> f64 { (3.0 / self.p.robot.speed_factor()).min(1.0) }
+
     /// Turns -1..1 per axis into a jog at the chosen speed.
     fn jog(&self, v: [f64; 6]) -> Jog {
-        let k = self.jog_speed * if self.mode == Mode::Slow { 0.6 } else { 1.0 };
+        let k = self.jog_speed * if self.mode == Mode::Slow { 0.6 * self.slow() } else { 1.0 };
         let r = &self.p.robot;
-        let mm = 80.0 * r.speed_factor() * k;
+        let mm = (80.0 * r.speed_factor() * k).min(300.0);
         if self.cart_jog { Jog::Cart([v[0] * mm, v[1] * mm, v[2] * mm, v[3] * r.vmax[3] * k, v[4] * r.vmax[4] * k, v[5] * r.vmax[5] * k]) }
         else { Jog::Joint(std::array::from_fn(|i| v[i] * r.vmax[i] * k)) }
     }
@@ -322,20 +347,27 @@ impl App {
                 if ui.button("Connect").clicked() { host::connect(self.port.trim()); }
                 return;
             }
-            if ui.add_enabled(!self.live, egui::Button::new("Disconnect")).clicked() { host::disconnect(); }
-            ui.label(if self.arm_power == 2.0 { "Servo power on" } else { "Servo power off" });
+            if ui.add_enabled(!self.live && self.power_off.is_none(), egui::Button::new("Disconnect")).on_hover_text("The arm keeps its power and holds its pose").clicked() { host::disconnect(); }
+            ui.label(if self.arm_power > 0.0 { "Servo power on" } else { "Servo power off" });
         });
         if !self.was_connected { let e = host::link_error(); if !e.is_empty() { ui.colored_label(RED, e); } return; }
-        ui.horizontal(|ui| {
+        ui.add_enabled_ui(self.power_on.is_none() && self.power_off.is_none(), |ui| ui.horizontal(|ui| {
             if self.arm_power != 2.0 {
                 if ui.button("Power on…").clicked() { self.c.abort(); self.power_on = Some(PowerOn { matched: false, since: None }); }
             } else if self.live {
                 if ui.button("Leave live mode").clicked() { self.live = false; self.c.abort(); }
             } else if ui.add(egui::Button::new(RichText::new("Go live").color(Color32::WHITE)).fill(RED)).on_hover_text("The simulation takes over the arm's current pose, then the arm follows it").clicked() { self.go_live(); }
-        });
+            if self.arm_power > 0.0 && ui.button("Power off…").on_hover_text("Stops the arm, then asks you to hold it").clicked() {
+                // Nobody should have to take hold of a moving arm.
+                host::stop();
+                self.live = false;
+                self.c.abort();
+                self.power_off = Some(PowerOff { held: false, since: None });
+            }
+        }));
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!self.locked(), |ui| {
-                ui.selectable_value(&mut self.mode, Mode::Slow, "T1 slow").on_hover_text("Program speed limited to 30 %");
+                ui.selectable_value(&mut self.mode, Mode::Slow, "T1 slow").on_hover_text("Programs run at 30 %, and never faster than 16°/s per joint");
                 ui.selectable_value(&mut self.mode, Mode::Auto, "Automatic");
             });
         });
@@ -344,14 +376,14 @@ impl App {
 
     /// Speed and acceleration of the whole robot, for programs and jogging alike.
     fn speed_setting(&mut self, ui: &mut Ui) {
-        let max = if self.was_connected && !self.arm_fast { 1.0 } else { MAX_FACTOR };
+        let max = if self.was_connected { self.arm_top } else { MAX_FACTOR };
         let mut f = self.p.robot.speed_factor();
         ui.horizontal(|ui| {
             ui.strong("Arm speed");
-            for s in [1.0, 2.0, 3.0] { if ui.add_enabled(!self.locked() && s <= max, egui::Button::selectable((f - s).abs() < 0.01, format!("{s:.0}x"))).clicked() { f = s; } }
+            for s in [1.0, 3.0, 5.0, 8.0] { if ui.add_enabled(!self.locked() && s <= max, egui::Button::selectable((f - s).abs() < 0.01, format!("{s:.0}x"))).clicked() { f = s; } }
             if ui.add_enabled(!self.locked(), DragValue::new(&mut f).range(0.2..=max).speed(0.02).fixed_decimals(1).suffix("x")).changed() || (f - self.p.robot.speed_factor()).abs() > 0.01 { self.p.robot.set_speed_factor(f); }
-        }).response.on_hover_text("Highest joint speed: 1x is 18°/s, 3x is 54°/s");
-        if max == 1.0 { ui.small("The board has the old firmware. Install the new one with flash.ps1 for up to 3x."); }
+        }).response.on_hover_text("1x is 18°/s per joint, 8x is 144°/s. Base and shoulder stop at 5x and the elbow at 6x, because the arm swings too much above that");
+        if max < MAX_FACTOR { ui.small(format!("The board has an older firmware. Install the new one with flash.ps1 for up to {MAX_FACTOR:.0}x.")); }
     }
 
     fn power_dialog(&mut self, ctx: &egui::Context, now: f64) {
@@ -371,6 +403,32 @@ impl App {
         });
         if start { po.since = Some(now); }
         if cancel { self.power_on = None; }
+    }
+
+    fn power_off_dialog(&mut self, ctx: &egui::Context, now: f64) {
+        let Some(po) = &mut self.power_off else { return };
+        let (mut start, mut cancel) = (false, false);
+        egui::Window::new("Power off the arm").collapsible(false).resizable(false).anchor(Align2::CENTER_TOP, vec2(0.0, 90.0)).show(ctx, |ui| {
+            ui.set_max_width(400.0);
+            if let Some(t) = po.since {
+                match power_off_step(now - t, self.arm_power as u8) {
+                    OffStep::Wait(s) => {
+                        ui.label(RichText::new(format!("Hold the arm. Power off in {:.0} s", s.ceil())).color(AMBER).strong());
+                        cancel = ui.button("Cancel").clicked();
+                    }
+                    _ => { ui.label("Switching off… Keep holding the arm."); }
+                }
+                return;
+            }
+            ui.label("Without power the arm drops at once. Hold it, then switch off. You have 3 seconds after the click to use both hands.");
+            ui.checkbox(&mut po.held, "I am holding the arm");
+            ui.horizontal(|ui| {
+                start = ui.add_enabled(po.held, egui::Button::new("Power off").fill(RED)).clicked();
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+        if start { po.since = Some(now); }
+        if cancel { self.power_off = None; }
     }
 
     fn program_panel(&mut self, ui: &mut Ui) {
@@ -539,8 +597,8 @@ impl App {
                     ui.add_enabled(i < 5, egui::Checkbox::without_text(&mut r.servo_reversed[i]));
                     ui.add(DragValue::new(&mut r.lo[i]).range(SERVO_LO[i]..=SERVO_HI[i]).max_decimals(0));
                     ui.add(DragValue::new(&mut r.hi[i]).range(SERVO_LO[i]..=SERVO_HI[i]).max_decimals(0));
-                    ui.add(DragValue::new(&mut r.vmax[i]).range(1.0..=FIRMWARE_VMAX).max_decimals(0));
-                    ui.add(DragValue::new(&mut r.acc[i]).range(5.0..=300.0).max_decimals(0));
+                    ui.add(DragValue::new(&mut r.vmax[i]).range(1.0..=TOP_VMAX[i]).max_decimals(0));
+                    ui.add(DragValue::new(&mut r.acc[i]).range(5.0..=TOP_ACC[i]).max_decimals(0));
                     r.hi[i] = r.hi[i].max(r.lo[i]);
                     ui.end_row();
                 }
@@ -841,14 +899,15 @@ impl eframe::App for App {
         }));
         egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.view3d(ui));
         self.power_dialog(&ctx, now);
+        self.power_off_dialog(&ctx, now);
 
-        // Simulation step, in slices of at most 20 ms so collision checks stay fine-grained.
+        // Simulation step, in slices so that collision checks stay fine-grained.
         self.c.sync(&self.p);
         if self.power_on.as_ref().is_some_and(|p| p.since.is_some()) { jog = None; }
         let chosen = self.c.speed_override;
-        if self.live && self.mode == Mode::Slow { self.c.speed_override = chosen.min(SLOW); }
+        if self.live && self.mode == Mode::Slow { self.c.speed_override = chosen.min(SLOW * self.slow()); }
         let before = self.c.pose();
-        let n = (dt / 0.02).ceil().max(1.0) as usize;
+        let n = (dt / self.p.robot.step()).ceil().max(1.0) as usize;
         for _ in 0..n { self.c.tick(dt / n as f64, jog); }
         self.c.speed_override = chosen;
         for (bad, s) in std::mem::take(&mut self.c.log) { self.say(bad, s); }
