@@ -51,26 +51,26 @@ impl Contact {
     }
 }
 
-/// Reports every contact in this pose with its depth in mm, until `hit` returns true.
-fn scan(cfg: &RobotCfg, q: &Joints, tool: f64, items: &[Item], mut hit: impl FnMut(Contact, f64) -> bool) {
+/// Reports every contact in this pose until `hit` returns true: what, which point along the part, and the depth in mm.
+fn scan(cfg: &RobotCfg, q: &Joints, tool: f64, items: &[Item], mut hit: impl FnMut(Contact, usize, f64) -> bool) {
     let c = cfg.chain(q, tool);
-    let mut touch = |what, depth: f64| depth > 0.0 && hit(what, depth);
-    if touch(Contact::TipTable, cfg.table_clearance - c[3][2]) { return; }
-    if touch(Contact::ArmTable, ARM_RADIUS - c[1][2].min(c[2][2])) { return; }
+    let mut touch = |what, i, depth: f64| depth > 0.0 && hit(what, i, depth);
+    if touch(Contact::TipTable, 0, cfg.table_clearance - c[3][2]) { return; }
+    if touch(Contact::ArmTable, 0, ARM_RADIUS - c[1][2]) || touch(Contact::ArmTable, 1, ARM_RADIUS - c[2][2]) { return; }
     for (k, (a, b, rad)) in [(c[0], c[1], ARM_RADIUS), (c[1], c[2], ARM_RADIUS), (c[2], c[3], HAND_RADIUS)].into_iter().enumerate() {
-        let n = (dist(a, b) / 8.0).ceil() as usize;
+        // Rounding must not change the number of points from pose to pose.
+        let n = (dist(a, b) / 8.0 - 1e-6).ceil() as usize;
         for i in 0..=n {
             let p = lerp(a, b, i as f64 / n as f64);
             // The gripper narrows towards the fingertips.
             let rad = if k == 2 { rad - 12.0 * i as f64 / n as f64 } else { rad };
             for (m, it) in items.iter().enumerate().filter(|(_, it)| !it.part) {
-                if touch(Contact::Item(k, m), rad + box_depth(p, it)) { return; }
+                if touch(Contact::Item(k, m), i, rad + box_depth(p, it)) { return; }
             }
-            if k > 0 && touch(Contact::Base(k), (cfg.links[0] + 10.0 - p[2]).min(BASE_RADIUS + rad - p[0].hypot(p[1]))) { return; }
+            if k > 0 && touch(Contact::Base(k), i, (cfg.links[0] + 10.0 - p[2]).min(BASE_RADIUS + rad - p[0].hypot(p[1]))) { return; }
             if k == 2 && i * 3 > n {
-                for j in 0..=8 {
-                    if touch(Contact::UpperArm, rad + ARM_RADIUS - dist(p, lerp(c[0], c[1], j as f64 / 8.0))) { return; }
-                }
+                let gap = (0..=8).map(|j| dist(p, lerp(c[0], c[1], j as f64 / 8.0))).fold(f64::MAX, f64::min);
+                if touch(Contact::UpperArm, i, rad + ARM_RADIUS - gap) { return; }
             }
         }
     }
@@ -79,22 +79,19 @@ fn scan(cfg: &RobotCfg, q: &Joints, tool: f64, items: &[Item], mut hit: impl FnM
 /// First predicted collision in this pose, described for the operator.
 pub fn collision(cfg: &RobotCfg, q: &Joints, tool: f64, items: &[Item]) -> Option<String> {
     let mut first = None;
-    scan(cfg, q, tool, items, |c, _| { first = Some(c); true });
+    scan(cfg, q, tool, items, |c, _, _| { first = Some(c); true });
     first.map(|c| c.describe(items))
 }
 
 /// A contact that is new or deeper after this step. Moving out of a contact is fine.
 pub fn deeper(cfg: &RobotCfg, from: &Joints, to: &Joints, tool: f64, items: &[Item]) -> Option<String> {
     let contacts = |q| {
-        let mut all: Vec<(Contact, f64)> = vec![];
-        scan(cfg, q, tool, items, |c, d| {
-            match all.iter_mut().find(|a| a.0 == c) { Some(a) => a.1 = a.1.max(d), None => all.push((c, d)) }
-            false
-        });
+        let mut all = vec![];
+        scan(cfg, q, tool, items, |c, i, d| { all.push((c, i, d)); false });
         all
     };
     let before = contacts(from);
-    contacts(to).into_iter().find(|(c, d)| *d > before.iter().find(|b| b.0 == *c).map_or(0.0, |b| b.1) + 1e-9).map(|(c, _)| c.describe(items))
+    contacts(to).into_iter().find(|(c, i, d)| *d > before.iter().find(|b| (b.0, b.1) == (*c, *i)).map_or(0.0, |b| b.2) + 1e-9).map(|(c, _, _)| c.describe(items))
 }
 /// Rests an item on the table or on whatever is directly below it.
 pub fn drop_item(items: &mut [Item], k: usize) {

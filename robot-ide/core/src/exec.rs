@@ -386,7 +386,7 @@ impl Controller {
                     self.jog = [0.0; 6];
                     if self.active.is_some() { self.ramp = 0.0; self.fault(format!("Stopped: {c}")); }
                     else if !self.jog_blocked { self.jog_blocked = true; self.note(format!("Jog blocked: {c}")); }
-                }
+                } else { self.jog_blocked = false; }
             } else { self.jog_blocked = false; }
             self.grip(before[5]);
         }
