@@ -1,0 +1,140 @@
+# Tests everything and builds the Windows app and the web version.
+# Also used by pages.yml (main) and release.yml (version tags).
+name: Build
+
+on:
+  pull_request:
+  push:
+    branches: [develop]
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: "1.101.0"
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  core:
+    name: Core tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - name: Run the tests
+        working-directory: robot-ide
+        run: cargo test --locked -p robot-core
+
+  firmware:
+    name: Firmware tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Assemble the firmware
+        shell: pwsh
+        run: ./build.ps1
+      - name: Run it in the emulator
+        run: python3 tests/firmware_test.py
+
+  windows:
+    name: Windows app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust and the Windows linker
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target x86_64-pc-windows-gnu
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends gcc-mingw-w64-x86-64-win32
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            robot-ide/target
+          key: windows-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('robot-ide/Cargo.lock') }}
+      - name: Build
+        working-directory: robot-ide
+        env:
+          CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER: x86_64-w64-mingw32-gcc-win32
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+          cargo build --locked --release -p robot-ide --target x86_64-pc-windows-gnu
+      - name: Collect the files
+        run: |
+          mkdir -p out
+          exe=robot-ide/target/x86_64-pc-windows-gnu/release/robot-ide.exe
+          x86_64-w64-mingw32-strip -o out/BraccioStudio.exe "$exe"
+          dlls=$(x86_64-w64-mingw32-objdump -p out/BraccioStudio.exe | grep 'DLL Name' | sort -u)
+          echo "$dlls"
+          if grep -Eiq 'libgcc|libstdc|libwinpthread' <<< "$dlls"; then
+            echo '::error::The app needs a DLL that Windows does not have'
+            exit 1
+          fi
+          cp LICENSE.md out/LICENSE.md
+          python3 .github/licenses.py x86_64-pc-windows-gnu > out/THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BraccioStudio-windows-x64
+          path: out
+          if-no-files-found: error
+          retention-days: 14
+
+  web:
+    name: Web version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/bin/wasm-bindgen
+            robot-ide/target
+          key: web-${{ env.RUSTUP_TOOLCHAIN }}-${{ hashFiles('robot-ide/Cargo.lock') }}
+      - name: Install wasm-bindgen in the version the app uses
+        working-directory: robot-ide
+        run: |
+          want=$(grep -A1 '^name = "wasm-bindgen"$' Cargo.lock | sed -n 's/^version = "\(.*\)"$/\1/p')
+          test -n "$want"
+          if [ "$(wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $want" ]; then
+            cargo install wasm-bindgen-cli --version "$want" --locked --force
+          fi
+      - name: Build
+        working-directory: robot-ide
+        run: |
+          export RUSTFLAGS="--remap-path-prefix=$HOME=/build"
+          cargo build --locked --release -p robot-ide --target wasm32-unknown-unknown
+      - name: Collect the files
+        run: |
+          mkdir -p site
+          wasm-bindgen --target web --no-typescript --out-dir site robot-ide/target/wasm32-unknown-unknown/release/robot-ide.wasm
+          cp robot-ide/web/* site/
+          cp LICENSE.md site/LICENSE.txt
+          python3 .github/licenses.py wasm32-unknown-unknown > site/THIRD-PARTY-LICENSES.txt
+          ls -l site
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web
+          path: site
+          if-no-files-found: error
+          retention-days: 14

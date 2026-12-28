@@ -1,0 +1,61 @@
+# Publishes the Windows app as a GitHub release when a version tag such as v0.1.0 is pushed.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag must match robot-ide/app/Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' robot-ide/app/Cargo.toml | head -n 1)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in robot-ide/app/Cargo.toml"
+            exit 1
+          fi
+
+  build:
+    needs: version
+    uses: ./.github/workflows/build.yml
+
+  publish:
+    name: Publish the release
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: BraccioStudio-windows-x64
+          path: BraccioStudio
+      - name: Pack the files
+        run: |
+          zip -r "BraccioStudio-$GITHUB_REF_NAME-windows-x64.zip" BraccioStudio
+          sha256sum BraccioStudio-*.zip | tee SHA256SUMS.txt
+          cat > notes.md <<'END'
+          **Windows x64:** download the zip file, unpack it and start `BraccioStudio.exe`.
+
+          The app is not signed yet, so Windows may warn about it or Smart App Control may block it. `SHA256SUMS.txt` holds the checksum of the zip file.
+
+          Read the [safety notes](https://github.com/AxelWol/robo-studio#safety) before you connect a real arm.
+          END
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Braccio Studio $GITHUB_REF_NAME" \
+            --notes-file notes.md --generate-notes BraccioStudio-*.zip SHA256SUMS.txt
