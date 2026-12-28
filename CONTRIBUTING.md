@@ -34,6 +34,13 @@ This runs the core tests and builds the Windows app. For firmware changes, also 
     .\build.ps1
     wsl python3 tests/firmware_test.py
 
+GitHub runs all of these tests and builds the Windows app and the web version for every pull request. The built files are attached to the run under **Actions** for 14 days.
+
+## Publishing
+
+- **Web version:** every merge into `main` publishes it at https://axelwol.github.io/robo-studio/.
+- **Windows app:** set the new version in `robot-ide/app/Cargo.toml`, build once so that `Cargo.lock` follows, and merge it into `main`. Then create a tag with the same number there, for example `v0.1.0`. GitHub builds the app and publishes it as a release.
+
 ## Safety rules for code
 
 Changes that affect real motion need extra care:
