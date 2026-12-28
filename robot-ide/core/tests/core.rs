@@ -733,3 +733,86 @@ fn only_the_very_end_of_the_firmware_range_needs_no_margin() {
     let lo = |s: f64| Marks { low: [None, Some(s), None, None, None, None], ..Default::default() }.result(&r).unwrap().lo[1];
     assert_eq!((lo(15.0), lo(15.4)), (15.0, 18.0));
 }
+
+/// Marking only Straight must not cost any range, and the shifted limits must survive every file.
+#[test]
+fn skipped_ends_stay_where_they_really_are() {
+    for (reversed, straight) in [(false, 95.0), (false, 85.0), (true, 95.0), (true, 85.0)] {
+        let old = RobotCfg { servo_reversed: [reversed; 6], ..Default::default() };
+        let r = Marks { straight: [None, Some(straight), None, None, None, None], ..Default::default() }.result(&old).unwrap();
+        let ends = |r: &RobotCfg| { let mut e = [r.to_servo(&r.lo)[1], r.to_servo(&r.hi)[1]]; e.sort_by(f64::total_cmp); e };
+        assert!((ends(&r)[0] - 15.0).abs() < 1e-9 && (ends(&r)[1] - 165.0).abs() < 1e-9, "{reversed} {straight} {r:?}");
+        let mut p = Project::empty();
+        p.robot = r.clone();
+        assert_eq!(Project::load(&p.save()).unwrap().robot, r);
+        assert_eq!(Calibration::load(&Calibration::of(&r).save()).unwrap(), Calibration::of(&r));
+    }
+}
+
+/// With a shifted gripper the firmware's range may end less than 10° from the start.
+#[test]
+fn an_end_of_the_firmware_range_close_to_the_start_can_be_marked() {
+    for (offset, step, end) in [(20.0, (5, Kind::Highest), 53.0), (-30.0, (5, Kind::Lowest), 40.0)] {
+        let r = RobotCfg { servo_offset: [0.0, 0.0, 0.0, 0.0, 0.0, offset], ..Default::default() };
+        let mut q = HOME;
+        q[5] = (HOME[5] + end) / 2.0;
+        assert!(Marks::default().mark(step, &r, &q).is_err());
+        q[5] = end;
+        let mut m = Marks::default();
+        m.mark(step, &r, &q).unwrap();
+        m.result(&r).unwrap();
+    }
+}
+
+/// An arm that already touches an obstacle may leave it, but not move further into it or into another one.
+#[test]
+fn a_touching_arm_can_only_move_out() {
+    let start = [90.0, 150.0, 90.0, 90.0, 90.0, 45.0];
+    let mut p = Project::empty();
+    let tip = p.robot.fk(&start, 0.0);
+    let wall = |name: &str, y: f64| Item { name: name.into(), pos: [tip.x, tip.y + y, tip.z], size: [60.0; 3], part: false };
+    let turn = |p: &Project, v: f64| { let mut c = Controller::new(p); c.q = start; hold(&mut c, 0, v); (c.q[0] - 90.0, c.log.iter().map(|l| l.1.clone()).collect::<String>()) };
+    p.items = vec![wall("Left", 35.0)];
+    assert!(robot_core::world::collision(&p.robot, &start, 0.0, &p.items).is_some());
+    let (out, back) = (turn(&p, -8.0), turn(&p, 8.0));
+    let (away, into) = if out.0.abs() > back.0.abs() { (out, back) } else { (back, out) };
+    assert!(away.0.abs() > 45.0 && into.0.abs() < 0.01 && into.1.contains("Left"), "{away:?} {into:?}");
+    // The other side is blocked too, although the arm still touches the first obstacle there.
+    p.items.push(wall("Right", -45.0));
+    for v in [-8.0, 8.0] { let r = turn(&p, v); assert!(r.0.abs() < 3.0 && r.1.contains("Jog blocked"), "{r:?}"); }
+}
+
+#[test]
+fn projects_with_absurd_servo_offsets_are_refused() {
+    for (offset, ok) in [(30.0, true), (-30.0, true), (31.0, false), (1e9, false)] {
+        let mut p = Project::empty();
+        p.robot.servo_offset[2] = offset;
+        assert_eq!(Project::load(&p.save()).is_ok(), ok, "{offset}");
+    }
+}
+
+/// The deepest contact stays the same here, while the fingertips turn into the obstacle.
+#[test]
+fn a_new_contact_elsewhere_on_a_touching_part_counts() {
+    let mut p = Project::empty();
+    p.items = vec![Item { name: "Post".into(), pos: [50.0, 0.0, 450.0], size: [60.0, 60.0, 300.0], part: false }];
+    let ends = [-8.0, 8.0].map(|v| { let mut c = Controller::new(&p); hold(&mut c, 3, v); c.q[3] - 90.0 });
+    let toward = if p.robot.fk(&[90.0, 90.0, 90.0, 100.0, 90.0, 45.0], 0.0).x > 0.0 { ends[1] } else { ends[0] };
+    assert!(toward.abs() < 3.0, "{ends:?}");
+    assert!(ends.iter().any(|e| e.abs() > 45.0), "{ends:?}");
+}
+
+#[test]
+fn the_log_names_the_obstacle_that_blocks_now() {
+    let mut p = Project::empty();
+    let start = [90.0, 150.0, 90.0, 90.0, 90.0, 45.0];
+    let tip = p.robot.fk(&start, 0.0);
+    p.items = [("Left", 35.0), ("Right", -45.0)].map(|(n, y)| Item { name: n.into(), pos: [tip.x, tip.y + y, tip.z], size: [60.0; 3], part: false }).to_vec();
+    let mut c = Controller::new(&p);
+    c.q = start;
+    for (v, name) in [(8.0, "Left"), (-8.0, "Right")] {
+        c.log.clear();
+        hold(&mut c, 0, v);
+        assert!(c.log.iter().any(|l| l.1.contains(name)), "{name} {:?} {:?}", c.q, c.log);
+    }
+}

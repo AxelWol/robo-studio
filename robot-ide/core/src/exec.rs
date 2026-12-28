@@ -3,7 +3,7 @@ use crate::expr::{Vars, eval};
 use crate::kin::{Joints, Pose, wrap};
 use crate::plan::{self, Traj};
 use crate::program::{Cmd, HOME, Node, Project, Target, describe};
-use crate::world::{Item, collision, drop_item};
+use crate::world::{Item, collision, deeper, drop_item};
 use std::collections::HashMap;
 
 /// Simulated input signals, 0 or 1.
@@ -379,14 +379,14 @@ impl Controller {
             }
         } else if self.state == State::Idle { self.do_jog(dt, jog); }
         if self.q != before {
-            if let Some(c) = collision(&self.project.robot, &self.q, self.tool, &self.items) {
+            if collision(&self.project.robot, &self.q, self.tool, &self.items).is_some() {
                 // Allow moving out of a collision, but never further into one.
-                if collision(&self.project.robot, &before, self.tool, &self.items).is_none() {
+                if let Some(c) = deeper(&self.project.robot, &before, &self.q, self.tool, &self.items) {
                     self.q = before;
                     self.jog = [0.0; 6];
                     if self.active.is_some() { self.ramp = 0.0; self.fault(format!("Stopped: {c}")); }
                     else if !self.jog_blocked { self.jog_blocked = true; self.note(format!("Jog blocked: {c}")); }
-                }
+                } else { self.jog_blocked = false; }
             } else { self.jog_blocked = false; }
             self.grip(before[5]);
         }

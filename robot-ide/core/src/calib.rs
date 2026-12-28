@@ -65,11 +65,12 @@ impl Calibration {
 
 /// The upright pose must stay possible: the app and most programs start and end there.
 fn check(r: &RobotCfg) -> Result<(), String> {
+    let (lo, hi) = r.widest();
     for i in 0..6 {
         let n = NAMES[i];
         // Written so that anything that is not a number fails too.
         if !(r.servo_offset[i].abs() <= MAX_OFFSET) { return Err(format!("{n}: the offset is {:.0}°, but at most {MAX_OFFSET:.0}° is possible. Refit the servo horn one tooth further", r.servo_offset[i])); }
-        if !(r.lo[i] >= SERVO_LO[i] && r.hi[i] <= SERVO_HI[i] && r.lo[i] < r.hi[i]) { return Err(format!("{n}: the range from {:.0}° to {:.0}° is not possible", r.lo[i], r.hi[i])); }
+        if !(r.lo[i] >= lo[i] - 1e-6 && r.hi[i] <= hi[i] + 1e-6 && r.lo[i] < r.hi[i]) { return Err(format!("{n}: the range from {:.0}° to {:.0}° is not possible", r.lo[i], r.hi[i])); }
         if r.excess(&HOME, i) > 1e-6 { return Err(format!("{n}: the range from {:.0}° to {:.0}° must contain {:.0}°, the HOME position", r.lo[i], r.hi[i], HOME[i])); }
     }
     Ok(())
@@ -92,7 +93,7 @@ pub const STEPS: [(usize, Kind); 17] = {
         (3, Straight), (3, Lowest), (3, Highest), (4, Straight), (4, Lowest), (4, Highest), (5, Lowest), (5, Highest),
     ]
 };
-/// An end this close to the upright pose is surely a mistake.
+/// An end this close to the upright pose is surely a mistake, unless the firmware's range ends there.
 const LEAST: f64 = 10.0;
 /// A joint this close to the end of the firmware's range has reached it.
 pub const AT_END: f64 = 0.1;
@@ -132,10 +133,11 @@ impl Marks {
     pub fn mark(&mut self, (i, kind): (usize, Kind), r: &RobotCfg, q: &Joints) -> Result<(), String> {
         let s = r.to_servo(q)[i];
         let up = self.upright(r)[i];
+        let wide = search_range(r);
         match kind {
             Kind::Straight if (s - 90.0).abs() > MAX_OFFSET => Err(format!("This is {:.0}° away from the middle of the servo, but at most {MAX_OFFSET:.0}° is possible. If the joint really is straight here, refit the servo horn", (s - 90.0).abs())),
-            Kind::Lowest if q[i] > up - LEAST => Err("Not marked: the joint is still near the start. Hold − and move it to its end first".into()),
-            Kind::Highest if q[i] < up + LEAST => Err("Not marked: the joint is still near the start. Hold + and move it to its end first".into()),
+            Kind::Lowest if q[i] > up - LEAST && q[i] > wide.lo[i] + AT_END => Err("Not marked: the joint is still near the start. Hold − and move it to its end first".into()),
+            Kind::Highest if q[i] < up + LEAST && q[i] < wide.hi[i] - AT_END => Err("Not marked: the joint is still near the start. Hold + and move it to its end first".into()),
             _ => {
                 *match kind { Kind::Straight => &mut self.straight[i], Kind::Lowest => &mut self.low[i], Kind::Highest => &mut self.high[i] } = Some(s);
                 Ok(())
@@ -150,11 +152,12 @@ impl Marks {
         let (was_lo, was_hi) = (old.to_servo(&old.lo), old.to_servo(&old.hi));
         let lo = r.from_servo(&std::array::from_fn(|i| self.low[i].unwrap_or(was_lo[i])));
         let hi = r.from_servo(&std::array::from_fn(|i| self.high[i].unwrap_or(was_hi[i])));
+        let wide = search_range(&r);
         for i in 0..6 {
             // Where the firmware ended the search, nothing was touched and no margin is needed.
             let margin = |s: f64| if s < SERVO_LO[i] + AT_END || s > SERVO_HI[i] - AT_END { 0.0 } else { MARGIN };
-            r.lo[i] = self.low[i].map_or(lo[i], |s| (lo[i] + margin(s) - 1e-6).ceil()).max(SERVO_LO[i]);
-            r.hi[i] = self.high[i].map_or(hi[i], |s| (hi[i] - margin(s) + 1e-6).floor()).min(SERVO_HI[i]);
+            r.lo[i] = self.low[i].map_or(lo[i], |s| (lo[i] + margin(s) - 1e-6).ceil()).max(wide.lo[i]);
+            r.hi[i] = self.high[i].map_or(hi[i], |s| (hi[i] - margin(s) + 1e-6).floor()).min(wide.hi[i]);
         }
         check(&r)?;
         Ok(r)

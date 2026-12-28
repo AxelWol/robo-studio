@@ -187,17 +187,22 @@ impl App {
     /// While calibrating, each straight position counts as soon as it is marked, so that collision checks fit the real arm.
     fn follow_calibration(&mut self) {
         let guided = self.calibrating.is_some();
-        let keep = self.live || guided || self.was_calibrating;
+        // While powering on, the arm already gets the pose, although it is not live yet.
+        let keep = self.live || self.powering() || guided || self.was_calibrating;
         self.was_calibrating = guided;
         let new = Calibration::of(&if guided { self.marks.1.frame(&self.p.robot) } else { self.p.robot.clone() });
         if new == self.calibration { return; }
         let old = self.frame();
         self.calibration = new;
+        // The servos would now go somewhere else than when the pose was confirmed.
+        if let Some(p) = &mut self.power_on { p.matched = false; }
         if keep {
             self.c.abort();
             self.c.q = self.frame().from_servo(&old.to_servo(&self.c.q));
         }
     }
+
+    fn powering(&self) -> bool { self.power_on.as_ref().is_some_and(|p| p.since.is_some()) }
 
     /// The robot settings that `c.q` refers to.
     fn frame(&self) -> RobotCfg {
@@ -452,7 +457,7 @@ impl App {
         if !self.was_connected { let e = host::link_error(); if !e.is_empty() { ui.colored_label(RED, e); } return; }
         ui.add_enabled_ui(self.power_on.is_none() && self.power_off.is_none(), |ui| ui.horizontal(|ui| {
             if self.arm_power != 2.0 {
-                if ui.button("Power on…").clicked() { self.c.abort(); self.power_on = Some(PowerOn { matched: false, since: None }); }
+                if ui.button("Power on…").clicked() { self.calibrating = None; self.c.abort(); self.power_on = Some(PowerOn { matched: false, since: None }); }
             } else if self.live {
                 if ui.button("Leave live mode").clicked() { self.live = false; self.c.abort(); }
             } else if ui.add(egui::Button::new(RichText::new("Go live").color(Color32::WHITE)).fill(RED)).on_hover_text("The simulation takes over the arm's current pose, then the arm follows it").clicked() { self.go_live(); }
@@ -685,7 +690,7 @@ impl App {
         let locked = self.locked();
         ui.heading("Servo calibration");
         ui.horizontal(|ui| {
-            if ui.add_enabled(!locked, egui::Button::new("Calibrate…")).on_hover_text("Step by step: where each joint is straight, and how far it can move").clicked() { self.start_calibration(); }
+            if ui.add_enabled(!locked && self.power_on.is_none() && self.power_off.is_none(), egui::Button::new("Calibrate…")).on_hover_text("Step by step: where each joint is straight, and how far it can move").clicked() { self.start_calibration(); }
             if ui.button("Export").on_hover_text("Save the calibration as a file").clicked() { host::download("braccio-calibration.json", &Calibration::of(&self.p.robot).save()); }
             ui.add_enabled_ui(!locked && !self.live, |ui| {
                 if ui.button("Import…").clicked() { host::open_file(); }
@@ -693,6 +698,7 @@ impl App {
             });
         });
         if self.live { ui.small("To type in values or import a file, leave live mode first."); }
+        let (lo, hi) = self.p.robot.widest();
         let r = &mut self.p.robot;
         ui.add_enabled_ui(!self.live && !locked, |ui| {
             egui::Grid::new("cal").striped(true).show(ui, |ui| {
@@ -702,8 +708,8 @@ impl App {
                     ui.label(NAMES[i]);
                     ui.add(DragValue::new(&mut r.servo_offset[i]).speed(0.1).range(-30.0..=30.0).suffix("°").max_decimals(1));
                     ui.add_enabled(i < 5, egui::Checkbox::without_text(&mut r.servo_reversed[i]));
-                    ui.add(DragValue::new(&mut r.lo[i]).range(SERVO_LO[i]..=SERVO_HI[i]).max_decimals(0));
-                    ui.add(DragValue::new(&mut r.hi[i]).range(SERVO_LO[i]..=SERVO_HI[i]).max_decimals(0));
+                    ui.add(DragValue::new(&mut r.lo[i]).range(lo[i]..=hi[i]).max_decimals(0));
+                    ui.add(DragValue::new(&mut r.hi[i]).range(lo[i]..=hi[i]).max_decimals(0));
                     ui.add(DragValue::new(&mut r.vmax[i]).range(1.0..=TOP_VMAX[i]).max_decimals(0));
                     ui.add(DragValue::new(&mut r.acc[i]).range(5.0..=TOP_ACC[i]).max_decimals(0));
                     r.hi[i] = r.hi[i].max(r.lo[i]);
@@ -875,7 +881,7 @@ impl App {
             self.marks.1 = Marks::default();
             self.say(false, "Calibration saved");
         }
-        if close { self.calibrating = None; }
+        if close { self.calibrating = None; self.c.abort(); return None; }
         (v != 0.0).then(|| Jog::Joint(std::array::from_fn(|k| if k == joint { v * speed.min(self.p.robot.vmax[k]) } else { 0.0 })))
     }
     fn inspector(&mut self, ui: &mut Ui) {
@@ -1170,10 +1176,12 @@ impl eframe::App for App {
         // Simulation step, in slices so that collision checks stay fine-grained.
         self.follow_calibration();
         if self.calibrating.is_some() {
-            // Only the controller sees the widened limits, so they are never saved.
-            self.c.sync(&Project { robot: search_range(&self.frame()), items: vec![], ..self.p.clone() });
+            // Only the controller sees the widened limits, so they are never saved. Parts would only get in the way.
+            let items = self.p.items.iter().filter(|i| !i.part).cloned().collect();
+            self.c.sync(&Project { robot: search_range(&self.frame()), items, ..self.p.clone() });
         } else { self.c.sync(&self.p); }
-        if self.power_on.as_ref().is_some_and(|p| p.since.is_some()) { jog = None; }
+        // The arm must stand still while it powers on.
+        if self.powering() { jog = None; self.c.abort(); }
         let chosen = self.c.speed_override;
         // The calibration has its own low speeds.
         if self.calibrating.is_some() { self.c.speed_override = 1.0; }
