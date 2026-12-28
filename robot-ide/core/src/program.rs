@@ -144,14 +144,14 @@ impl Project {
         let mut p: Self = serde_json::from_str(s).map_err(|e| format!("not a valid project file: {e}"))?;
         if p.version != 1 { return Err(format!("project version {} is not supported", p.version)); }
         if p.programs.is_empty() { return Err("the project has no program".into()); }
-        let d = RobotCfg::default();
+        let (lo, hi) = p.robot.widest();
         let r = &mut p.robot;
         if r.links.iter().any(|l| !(10.0..=500.0).contains(l)) { return Err("implausible robot dimensions".into()); }
         for i in 0..6 {
             r.vmax[i] = r.vmax[i].clamp(1.0, crate::kin::TOP_VMAX[i]);
             r.acc[i] = r.acc[i].clamp(5.0, crate::kin::TOP_ACC[i]);
-            r.lo[i] = r.lo[i].clamp(d.lo[i], d.hi[i]);
-            r.hi[i] = r.hi[i].clamp(r.lo[i], d.hi[i]);
+            r.lo[i] = r.lo[i].clamp(lo[i], hi[i]);
+            r.hi[i] = r.hi[i].clamp(r.lo[i], hi[i]);
         }
         let mut max = 0;
         fn walk(b: &[Node], m: &mut u64) {

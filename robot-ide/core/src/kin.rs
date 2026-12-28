@@ -110,6 +110,13 @@ impl RobotCfg {
         (0..6).find(|&i| self.excess(q, i) > 1e-6)
     }
 
+    /// The widest limits a joint can be given: the firmware's range, both as it is and as this calibration shifts it.
+    /// `excess` still stops each servo at the firmware's range.
+    pub fn widest(&self) -> (Joints, Joints) {
+        let (a, b) = (self.from_servo(&SERVO_LO), self.from_servo(&SERVO_HI));
+        (std::array::from_fn(|i| a[i].min(b[i]).min(SERVO_LO[i])), std::array::from_fn(|i| a[i].max(b[i]).max(SERVO_HI[i])))
+    }
+
     /// How far a joint is outside its own or its servo's range; negative inside.
     pub fn excess(&self, q: &Joints, i: usize) -> f64 {
         let s = self.to_servo(q)[i];
