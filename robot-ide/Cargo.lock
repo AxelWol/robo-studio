@@ -1591,6 +1591,7 @@ name = "robot-ide"
 version = "0.1.0"
 dependencies = [
  "eframe",
+ "raw-window-handle",
  "rfd",
  "robot-core",
  "serialport",
