@@ -1,4 +1,6 @@
 //! Robot model, motion planning, program execution and the arm protocol. No UI and no device access in this crate.
+pub mod demo;
+pub mod examples;
 pub mod exec;
 pub mod expr;
 pub mod kin;
