@@ -29,7 +29,9 @@ impl Demo {
         if from >= lo - 1e-6 && to <= hi + 1e-6 { return Ok(p); }
         let needs = if from == to { format!("at {from:.0}°") } else { format!("from {from:.0}° to {to:.0}°") };
         // Rounded inwards, so the message never shows an angle that is not allowed.
-        Err(format!("it needs the gripper {needs}, but Setup allows {:.0}° to {:.0}°", (lo - 1e-6).ceil() + 0.0, (hi + 1e-6).floor() + 0.0))
+        let (lo, hi) = ((lo - 1e-6).ceil() + 0.0, (hi + 1e-6).floor() + 0.0);
+        if lo > hi { return Err(format!("it needs the gripper {needs}, but the gripper limits and offset in Setup leave no usable angle")); }
+        Err(format!("it needs the gripper {needs}, but Setup allows {lo:.0}° to {hi:.0}°"))
     }
 }
 
