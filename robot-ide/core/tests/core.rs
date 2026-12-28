@@ -133,9 +133,9 @@ fn endless_loop_and_recursion_do_not_hang() {
     assert_eq!(c.state, State::Fault);
 }
 
-#[test]
-fn demo_moves_both_cubes_to_the_tray() {
-    let p = Project::demo();
+fn demo_at(factor: f64) -> f64 {
+    let mut p = Project::demo();
+    p.robot.set_speed_factor(factor);
     let mut c = Controller::new(&p);
     let d = dry_run(&c, "Main");
     assert!(d.problem.is_none(), "{:?}", d.problem);
@@ -144,7 +144,7 @@ fn demo_moves_both_cubes_to_the_tray() {
     for _ in 0..20_000 {
         c.tick(0.02, None);
         // Blended moves overlap, so allow a small margin over one move's limit.
-        for i in 0..6 { assert!((c.q[i] - last[i]).abs() / 0.02 < 19.4, "joint {i} too fast"); }
+        for i in 0..6 { assert!((c.q[i] - last[i]).abs() / 0.02 < BASE_VMAX * factor * 1.08, "joint {i} too fast"); }
         last = c.q;
         if c.state != State::Running { break; }
     }
@@ -154,6 +154,13 @@ fn demo_moves_both_cubes_to_the_tray() {
         assert!((c.items[k].pos[2] - 25.0).abs() < 1e-6, "{:?}", c.items[k]);
     }
     assert!((c.last_cycle.unwrap() - d.seconds).abs() < 0.1);
+    d.seconds
+}
+
+#[test]
+fn demo_moves_both_cubes_to_the_tray_at_every_speed() {
+    let t: Vec<_> = [1.0, 2.0, 3.0].into_iter().map(demo_at).collect();
+    assert!(t[1] < t[0] && t[2] < t[1], "{t:?}");
 }
 
 #[test]
