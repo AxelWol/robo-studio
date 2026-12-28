@@ -763,3 +763,30 @@ fn an_end_of_the_firmware_range_close_to_the_start_can_be_marked() {
         m.result(&r).unwrap();
     }
 }
+
+/// An arm that already touches an obstacle may leave it, but not move further into it or into another one.
+#[test]
+fn a_touching_arm_can_only_move_out() {
+    let start = [90.0, 150.0, 90.0, 90.0, 90.0, 45.0];
+    let mut p = Project::empty();
+    let tip = p.robot.fk(&start, 0.0);
+    let wall = |name: &str, y: f64| Item { name: name.into(), pos: [tip.x, tip.y + y, tip.z], size: [60.0; 3], part: false };
+    let turn = |p: &Project, v: f64| { let mut c = Controller::new(p); c.q = start; hold(&mut c, 0, v); (c.q[0] - 90.0, c.log.iter().map(|l| l.1.clone()).collect::<String>()) };
+    p.items = vec![wall("Left", 35.0)];
+    assert!(robot_core::world::collision(&p.robot, &start, 0.0, &p.items).is_some());
+    let (out, back) = (turn(&p, -8.0), turn(&p, 8.0));
+    let (away, into) = if out.0.abs() > back.0.abs() { (out, back) } else { (back, out) };
+    assert!(away.0.abs() > 45.0 && into.0.abs() < 0.01 && into.1.contains("Left"), "{away:?} {into:?}");
+    // The other side is blocked too, although the arm still touches the first obstacle there.
+    p.items.push(wall("Right", -45.0));
+    for v in [-8.0, 8.0] { let r = turn(&p, v); assert!(r.0.abs() < 3.0 && r.1.contains("Jog blocked"), "{r:?}"); }
+}
+
+#[test]
+fn projects_with_absurd_servo_offsets_are_refused() {
+    for (offset, ok) in [(30.0, true), (-30.0, true), (31.0, false), (1e9, false)] {
+        let mut p = Project::empty();
+        p.robot.servo_offset[2] = offset;
+        assert_eq!(Project::load(&p.save()).is_ok(), ok, "{offset}");
+    }
+}
