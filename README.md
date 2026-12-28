@@ -2,9 +2,11 @@
 
 A simple 3D simulation and programming tool for a robot arm (Braccio) in Rust.
 
-Build programs from blocks, try them on a 3D model, then run them on a real TinkerKit Braccio arm. The app runs on Windows x64. A web version, for simulation only, runs in the browser.
+Build programs from blocks, try them on a 3D model, then run them on a real TinkerKit Braccio arm. The app runs on Windows x64. A [web version](https://axelwol.github.io/robo-studio/), for simulation only, runs in the browser.
 
 ![Braccio Studio stacking four boxes in the simulation](docs/images/overview.png)
+
+**[Try it live in your browser](https://axelwol.github.io/robo-studio/)**, with nothing to install and no robot arm needed. See [Web version](#web-version).
 
 **[Watch the 5-minute intro video](https://youtu.be/FTxsQK9qiQQ)** for a tour of the app, recorded in the simulation.
 
@@ -33,6 +35,27 @@ Build programs from blocks, try them on a 3D model, then run them on a real Tink
 - **Live control:** soft start, guided power off, slow test mode, automatic mode, pause and stop.
 - **Monitoring:** charts for joint angles, tool speed and lag, plus signals, variables and a log.
 
+## Web version
+
+**https://axelwol.github.io/robo-studio/**
+
+The web version is the same app, running completely in your browser. Use it to try Braccio Studio, learn programming with the examples or prepare a program without an arm.
+
+1. Open the page and press **Run** to watch the pick-and-place demo.
+2. Open more demos and examples under **File > Demos**.
+3. Change the blocks or build your own program. The [manual](MANUAL.md#2-your-first-program) shows how.
+
+| | Web version | Windows app |
+|---|---|---|
+| Block programming, demos and examples | Yes | Yes |
+| 3D simulation with reach, limit and collision checks | Yes | Yes |
+| Saving and opening project files | Yes | Yes |
+| Controlling a real arm | No | Yes |
+
+There is no account, and your project is not uploaded. The browser remembers it on your computer. Use **File > Save project** to keep a copy or to continue in the Windows app.
+
+The page is updated automatically with every change to the `main` branch.
+
 ## Screenshots
 
 | | |
@@ -59,7 +82,7 @@ Use your own port number. The script verifies what it has written.
 ## Getting the app
 
 - **Windows x64:** download the zip file from the [latest release](https://github.com/AxelWol/robo-studio/releases/latest), unpack it and start `BraccioStudio.exe`. It is not signed yet, so Windows may warn about it or Smart App Control may block it.
-- **Browser:** open the [web version](https://axelwol.github.io/robo-studio/). It has the full simulation but cannot control a real arm.
+- **Browser:** open the [web version](https://axelwol.github.io/robo-studio/). It has the full simulation but cannot control a real arm. See [Web version](#web-version).
 
 ## Building the app
 
