@@ -778,6 +778,7 @@ After a fault, press **Acknowledge** or simply **Run** again. The program then s
 
 | Message | What to do |
 |---|---|
+| … it needs the gripper from … to … | The demo or example does not fit the gripper limits or offset in **Setup**. Widen the range only if your gripper can really move that far |
 | … is not reachable | The place is too near, too far or outside a joint limit. Change the position or the tilt |
 | path is … at 40 % | Both ends are fine, but the straight way is not. Use PTP, or a point in between |
 | path crosses a singularity | The line passes too close to the base axis. Use PTP or another tilt |
