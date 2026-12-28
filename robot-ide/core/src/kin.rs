@@ -28,6 +28,12 @@ pub struct RobotCfg {
     pub servo_offset: Joints,
     pub servo_reversed: [bool; 6],
     pub table_clearance: f64,
+    /// Whether a calibration was saved or imported. Its values may well equal the standard ones.
+    #[serde(default)]
+    pub calibrated: bool,
+    /// Whether the calibration came with an opened project, so it need not fit this arm.
+    #[serde(default)]
+    pub borrowed: bool,
 }
 
 impl Default for RobotCfg {
@@ -41,6 +47,8 @@ impl Default for RobotCfg {
             servo_offset: [0.0; 6],
             servo_reversed: [false; 6],
             table_clearance: 15.0,
+            calibrated: false,
+            borrowed: false,
         }
     }
 }
@@ -103,10 +111,25 @@ impl RobotCfg {
     }
 
     pub fn limit_violation(&self, q: &Joints) -> Option<usize> {
-        let s = self.to_servo(q);
-        (0..6).find(|&i| {
-            q[i] < self.lo[i] - 1e-6 || q[i] > self.hi[i] + 1e-6 || s[i] < SERVO_LO[i] - 1e-6 || s[i] > SERVO_HI[i] + 1e-6
-        })
+        (0..6).find(|&i| self.excess(q, i) > 1e-6)
+    }
+
+    /// The widest limits a joint can be given: the firmware's range, both as it is and as this calibration shifts it.
+    /// `excess` still stops each servo at the firmware's range.
+    pub fn widest(&self) -> (Joints, Joints) {
+        let (a, b) = (self.from_servo(&SERVO_LO), self.from_servo(&SERVO_HI));
+        (std::array::from_fn(|i| a[i].min(b[i]).min(SERVO_LO[i])), std::array::from_fn(|i| a[i].max(b[i]).max(SERVO_HI[i])))
+    }
+
+    /// How far a joint is outside its own or its servo's range; negative inside.
+    pub fn excess(&self, q: &Joints, i: usize) -> f64 {
+        self.excesses(q, i).into_iter().fold(f64::MIN, f64::max)
+    }
+
+    /// The same for each limit on its own: lowest and highest angle of the joint, then of its servo.
+    pub fn excesses(&self, q: &Joints, i: usize) -> [f64; 4] {
+        let s = self.to_servo(q)[i];
+        [self.lo[i] - q[i], q[i] - self.hi[i], SERVO_LO[i] - s, s - SERVO_HI[i]]
     }
 
     /// Closed-form inverse kinematics; returns the solution nearest to `seed`.
